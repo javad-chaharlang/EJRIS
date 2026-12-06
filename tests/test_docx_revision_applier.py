@@ -96,3 +96,26 @@ def test_complex_field_target_is_blocked(tmp_path: Path) -> None:
     with pytest.raises(RevisionApplicationError, match='manual handling'):
         apply_docx_revisions(source, tmp_path / 'blocked.docx', [draft],
                              expected_source_hash=sha256_file(source))
+
+
+def test_aliases_and_wrong_source_are_rejected_before_mutation(tmp_path: Path) -> None:
+    structure = read_manuscript_structure(MANUSCRIPT)
+    heading = next(item for item in structure.elements if item.element_id == 'SEC-004')
+    first = approved_draft(target='SEC-004', draft_id='DRAFT-0001')
+    second = approved_draft(target=heading.paragraph_id, draft_id='DRAFT-0002')
+    dest = tmp_path / 'alias.docx'
+    with pytest.raises(RevisionApplicationError, match='overlapping target aliases'):
+        apply_docx_revisions(MANUSCRIPT, dest, [first, second], expected_source_hash=sha256_file(MANUSCRIPT))
+    assert not dest.exists()
+    wrong = first.model_copy(update={'source_document_hash': 'f' * 64})
+    with pytest.raises(RevisionApplicationError, match='draft source document'):
+        apply_docx_revisions(MANUSCRIPT, dest, [wrong], expected_source_hash=sha256_file(MANUSCRIPT))
+    assert not dest.exists()
+
+
+def test_existing_output_cannot_be_overwritten(tmp_path: Path) -> None:
+    dest = tmp_path / 'existing.docx'
+    dest.write_bytes(b'preserve this synthetic output')
+    with pytest.raises(RevisionApplicationError, match='already exists'):
+        apply_docx_revisions(MANUSCRIPT, dest, [approved_draft()], expected_source_hash=sha256_file(MANUSCRIPT))
+    assert dest.read_bytes() == b'preserve this synthetic output'

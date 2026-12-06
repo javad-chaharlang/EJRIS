@@ -54,6 +54,8 @@ _BLOCKED_XML = {
     'bookmarkEnd': 'bookmark',
     'commentRangeStart': 'comment anchor',
     'commentRangeEnd': 'comment anchor',
+    'commentReference': 'comment reference',
+    'sectPr': 'section break',
     'footnoteReference': 'footnote reference',
     'endnoteReference': 'endnote reference',
     'ins': 'tracked-change XML',
@@ -196,6 +198,8 @@ def apply_docx_revisions(
     destination = Path(output_path).expanduser().resolve()
     if source == destination:
         raise RevisionApplicationError('the original manuscript must never be overwritten')
+    if Path(output_path).expanduser().is_symlink() or destination.exists():
+        raise RevisionApplicationError('revision output already exists or is a symbolic link')
     if sha256_file(source) != expected_source_hash:
         raise RevisionApplicationError('source document SHA-256 mismatch')
 
@@ -204,6 +208,10 @@ def apply_docx_revisions(
             item.model_dump(mode='python') if isinstance(item, RevisionDraft) else item
         ) for item in drafts
     ]
+    if len({draft.draft_id for draft in validated}) != len(validated):
+        raise RevisionApplicationError('duplicate revision draft IDs')
+    if any(draft.source_document_hash != expected_source_hash for draft in validated):
+        raise RevisionApplicationError('draft source document SHA-256 mismatch')
     if any(not _approved(draft) for draft in validated):
         raise RevisionApplicationError('only explicitly exact-text-approved drafts may be applied')
     if any(draft.manual_handling_required for draft in validated):
@@ -264,6 +272,16 @@ def apply_docx_revisions(
                 raise RevisionApplicationError(
                     f'{draft.draft_id} table ID changed')
         targets[draft.draft_id] = (element, paragraph)
+
+    # Distinct aliases (SEC, FIG, PAR) and merged table cells may resolve to
+    # the same physical paragraph. Reject overlaps before any mutation.
+    physical_owners: dict[Any, RevisionDraft] = {}
+    for draft in validated:
+        paragraph = targets[draft.draft_id][1]
+        previous = physical_owners.get(paragraph._p)
+        if previous is not None and previous.target_element_ids != draft.target_element_ids:
+            raise RevisionApplicationError('overlapping target aliases resolve to one paragraph')
+        physical_owners[paragraph._p] = draft
 
     ordered = sorted(
         validated,
