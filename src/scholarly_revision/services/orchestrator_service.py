@@ -528,6 +528,7 @@ class OrchestratorService:
         author_note: str | None = None,
         evidence_request: str | None = None,
         rewrite_instruction: str | None = None,
+        expected_review_hash: str | None = None,
     ) -> ProjectStateRecord:
         root, states = self._require(project_root, 'record_comment_approval')
         approval_payload, bundle = record_comment_approval_decision(
@@ -538,6 +539,7 @@ class OrchestratorService:
             author_modified_response=author_modified_response,
             author_note=author_note, evidence_request=evidence_request,
             rewrite_instruction=rewrite_instruction,
+            expected_review_hash=expected_review_hash,
         )
         comments = [
             ReviewerComment.model_validate(item)

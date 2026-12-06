@@ -28,6 +28,33 @@ def _sha256_text(value: str) -> str:
     return hashlib.sha256(value.encode('utf-8')).hexdigest()
 
 
+def review_record_fingerprint(record: dict[str, Any]) -> str:
+    """Identify the exact displayed review snapshot, including response and decisions."""
+    return _sha256_text(json.dumps(record, ensure_ascii=False, sort_keys=True,
+                                  separators=(',', ':')))
+
+
+def validate_working_review_snapshot(root: Path, payload: dict[str, Any]) -> None:
+    """Do not record an approval against changed comments, drafts or displayed edits."""
+    fresh = build_comment_approval_template(
+        read_json(root / 'working' / 'revision_drafts.json'),
+        read_json(root / 'working' / 'reviewer_comments.json'),
+    )
+    records = payload.get('records', [])
+    current = {record['comment_id']: record for record in fresh['records']}
+    if (payload.get('source_document_hash') != fresh['source_document_hash']
+            or len(records) != len(current)
+            or {record.get('comment_id') for record in records} != set(current)):
+        raise ValueError('review snapshot is stale: comment inventory or source changed')
+    fields = ('approval_id', 'exact_comment', 'exact_comment_sha256',
+              'source_document_hash', 'related_draft_ids',
+              'related_draft_hashes', 'proposed_changes')
+    for record in records:
+        if any(record.get(field) != current[record['comment_id']].get(field)
+               for field in fields):
+            raise ValueError('review snapshot is stale: refresh the exact comment and linked drafts')
+
+
 def draft_fingerprint(draft: RevisionDraft) -> str:
     '''Bind approval to the complete normalized draft, not only its identifier.'''
 
@@ -204,6 +231,7 @@ def record_comment_approval_decision(
     author_note: str | None = None,
     evidence_request: str | None = None,
     rewrite_instruction: str | None = None,
+    expected_review_hash: str | None = None,
 ) -> tuple[dict[str, Any], CommentApprovalBundle | None]:
     '''Persist one decision and finalize the mandatory packet when coverage is complete.'''
 
@@ -219,6 +247,9 @@ def record_comment_approval_decision(
     )
     if target is None:
         raise ValueError(f'unknown comment approval record: {comment_id}')
+    validate_working_review_snapshot(root, payload)
+    if expected_review_hash is not None and review_record_fingerprint(target) != expected_review_hash:
+        raise ValueError('review snapshot is stale: the displayed response or decision changed')
     selected = CommentApprovalDecision(decision)
     approved_response = None
     selected_drafts = list(approved_draft_ids or [])

@@ -26,3 +26,7 @@ Brand the existing Studio as EJRIS, localize privacy and missing chrome labels, 
 ## Definition of done for UI changes
 
 Verify relevant backend and frontend behavior on the same commit, including negative paths. Inspect screenshots at representative widths and both themes; verify keyboard use, RTL, scroll and text readability. Record exact test evidence and visual limitations before integrating. Do not mark visual QA complete merely because browser automation passed.
+
+## Second increment — comment-centric review
+
+Show package coverage and recorded decisions first, allow read-only review of recorded packets, show original and approved text side by side, expose target IDs and highlight category, and restrict authorization selection to eligible non-manual drafts. Form state is scoped to project and review snapshot; a new record requires explicit decision and confirmation. Backend verifies current comment/draft/display identity and the displayed record fingerprint before saving. Existing mandatory exact-text and package gates remain in force. Full evidence explorer, no-change route and browser acceptance for all review decisions are pending.

@@ -23,3 +23,8 @@ The three CI jobs passed on the same head `48a13442e4b618a3cd53045e965cb2a025c8e
 - M3: validated installation, recovery, private pilot and human visual/final QA; publish limitations and release only after required approvals.
 
 For each iteration: inspect exact head and CI, identify a concrete defect, implement a small tested change, verify the next CI, record evidence, then advance. Never claim completion from source inventory alone. Public code and anonymous synthetic fixtures only. Do not expose private inputs or weaken approval gates. No live model calls in CI.
+
+## UI iterations (L1/L2, G2/G3)
+
+- `3b0f54f`: dashboard hierarchy, localized privacy, compact project context and visual artifact capture. [CI](https://github.com/javad-chaharlang/scholarly-manuscript-revision-agent/actions/runs/47645197766): 246 passed on each Python version, 1 real browser test passed. [Synthetic screenshots](https://github.com/javad-chaharlang/scholarly-manuscript-revision-agent/actions/runs/47645197766/artifacts/15986056347) uploaded; visual inspection not yet certified.
+- Next increment: review workspace and stale snapshot validation, regression pending for exact new commit.

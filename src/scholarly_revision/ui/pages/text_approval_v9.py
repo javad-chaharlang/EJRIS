@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from hashlib import sha256
 
 import streamlit as st
 
@@ -12,6 +13,7 @@ from scholarly_revision.services.comment_approval_service import (
     APPROVAL_PACKET,
     APPROVAL_TEMPLATE,
     APPROVAL_WORKING,
+    review_record_fingerprint,
 )
 from scholarly_revision.ui.agent_controls import render_agent_task_launcher
 from scholarly_revision.ui.components.studio import (
@@ -21,6 +23,12 @@ from scholarly_revision.ui.components.studio import (
     state_banner,
 )
 from scholarly_revision.ui.state import redact_exception
+
+
+def review_widget_scope(root: Path, record: dict) -> str:
+    # Never carry unsaved author decisions across projects or changed snapshots.
+    project = sha256(str(root.resolve()).encode('utf-8')).hexdigest()[:16]
+    return f'{project}_{review_record_fingerprint(record)}'
 
 
 def render(orchestrator, project_root, actor) -> None:
@@ -38,15 +46,21 @@ def render(orchestrator, project_root, actor) -> None:
         empty_state('No draft texts', 'Prepare and import exact revision drafts first.')
         return
 
+    project_key = sha256(str(root.resolve()).encode('utf-8')).hexdigest()[:16]
+    _render_comment_package_approval(orchestrator, root, actor, entries)
+    st.divider()
+    st.subheader('Exact manuscript text decisions', anchor=False)
     draft_id = st.selectbox(
-        'Draft', [item['draft']['draft_id'] for item in entries], key='text_draft'
+        'Draft', [item['draft']['draft_id'] for item in entries], key=f'text_draft_{project_key}'
     )
     entry = next(item for item in entries if item['draft']['draft_id'] == draft_id)
     draft = entry['draft']
     action = entry.get('approved_action', {})
+    scope = review_widget_scope(root, entry)
+    st.caption(f"Saved exact-text decision: {draft.get('author_decision') or 'Pending'}")
     draft_instruction = st.text_area(
         'Task-level rewrite instruction',
-        key=f'agent_draft_instruction_{draft_id}',
+        key=f'agent_draft_instruction_{scope}',
         placeholder='Optional bounded drafting instruction for this exact target.',
     )
     render_agent_task_launcher(
@@ -58,7 +72,7 @@ def render(orchestrator, project_root, actor) -> None:
             'Draft proposed text for the approved action and exact target. '
             + (draft_instruction.strip() or 'No additional author instruction.')
         ),
-        key=f'agent_text_{draft_id}',
+        key=f'agent_text_{scope}',
         comment_ids=draft.get('comment_ids', []),
         action_ids=[draft['action_id']],
         element_ids=draft.get('target_element_ids', []),
@@ -115,21 +129,25 @@ def render(orchestrator, project_root, actor) -> None:
             'and complex objects require manual treatment when detected.'
         )
     allowed = orchestrator.available_actions(root)
-    with st.form('text_decision_v9', border=True):
+    with st.form(f'text_decision_{scope}', border=True):
         decision = st.selectbox(
-            'Explicit text decision', [item.value for item in RevisionTextDecision]
+            'Explicit text decision', [item.value for item in RevisionTextDecision],
+            index=None, placeholder='Select an explicit decision', key=f'text_choice_{scope}'
         )
-        maker = st.text_input('Decision maker', value=actor)
-        modified = st.text_area('Author-modified exact text')
-        note = st.text_area('Author note / rejection justification')
-        evidence = st.text_area('Evidence request')
-        rewrite = st.text_area('Rewrite instruction')
+        maker = st.text_input('Decision maker', value=actor, key=f'text_maker_{scope}')
+        modified = st.text_area('Author-modified exact text', key=f'text_modified_{scope}')
+        note = st.text_area('Author note / rejection justification', key=f'text_note_{scope}')
+        evidence = st.text_area('Evidence request', key=f'text_evidence_{scope}')
+        rewrite = st.text_area('Rewrite instruction', key=f'text_rewrite_{scope}')
         submitted = st.form_submit_button(
             'Record exact-text decision',
             type='primary',
             disabled=not allowed['import_text_decisions'],
         )
     if submitted:
+        if decision is None:
+            st.error('Select an explicit text decision before recording it.')
+            return
         try:
             orchestrator.record_text_decision(
                 root,
@@ -146,8 +164,6 @@ def render(orchestrator, project_root, actor) -> None:
             st.rerun()
         except Exception as exc:
             st.error(redact_exception(exc))
-
-    _render_comment_package_approval(orchestrator, root, actor, entries)
 
 
 def _render_comment_package_approval(
@@ -195,50 +211,54 @@ def _render_comment_package_approval(
         completed / len(records) if records else 0.0,
         text=f'Comment-package decisions: {completed}/{len(records)}',
     )
-    if packet_path.is_file():
-        st.success(
-            'The complete approval packet is locked. Only its eligible exact drafts '
-            'may now be applied to the manuscript.'
-        )
-        return
+    locked = packet_path.is_file()
+    if locked:
+        st.info('Approval packet recorded. Review saved decisions below; current '
+                'application eligibility remains subject to backend validation.')
     if not records:
         st.error(f'Approval template is empty: {template_path.name}')
         return
 
+    project_key = sha256(str(root.resolve()).encode('utf-8')).hexdigest()[:16]
+    st.dataframe([
+        {'Comment ID': item['comment_id'],
+         'Decision': item.get('decision') or 'Pending',
+         'Linked drafts': len(item.get('related_draft_ids', [])),
+         'Authorized drafts': len(item.get('approved_draft_ids', []))}
+        for item in records
+    ], hide_index=True)
     comment_id = st.selectbox(
         'Reviewer/editor comment',
         [item['comment_id'] for item in records],
-        format_func=lambda value: f"{value} · " + (
-            'decided'
-            if next(
-                item for item in records if item['comment_id'] == value
-            ).get('decision')
-            else 'pending'
-        ),
-        key='comment_package_id',
+        key=f'comment_package_id_{project_key}',
     )
     record = next(item for item in records if item['comment_id'] == comment_id)
+    scope = review_widget_scope(root, record)
+    review_hash = review_record_fingerprint(record)
+    st.caption(f"Saved package decision: {record.get('decision') or 'Pending'}")
     proposed_changes = record.get('proposed_changes', [])
-    response_instruction = st.text_area(
-        'Response-drafting instruction',
-        key=f'preapplication_response_instruction_{comment_id}',
-        placeholder='Optional constraints for this response only.',
-    )
-    render_agent_task_launcher(
-        root,
-        actor,
-        task_type=AgentTaskType.PREAPPLICATION_RESPONSE_DRAFT,
-        label='Draft this response with Codex',
-        purpose=(
-            'Draft a source-grounded author response for the exact selected comment. '
-            + (response_instruction.strip() or 'No additional author instruction.')
-        ),
-        key=f'preapplication_response_{comment_id}',
-        comment_ids=[comment_id],
-        action_ids=[],
-        element_ids=[],
-        context_policy=ContextPolicy.RESPONSE_CONTEXT,
-    )
+    if not locked and allowed['record_comment_approval']:
+        response_instruction = st.text_area(
+            'Response-drafting instruction',
+            key=f'preapplication_response_instruction_{scope}',
+            placeholder='Optional constraints for this response only.',
+        )
+        render_agent_task_launcher(
+            root,
+            actor,
+            task_type=AgentTaskType.PREAPPLICATION_RESPONSE_DRAFT,
+            label='Draft this response with Codex',
+            purpose=(
+                'Draft a source-grounded author response for the exact selected comment. '
+                + (response_instruction.strip() or 'No additional author instruction.')
+            ),
+            key=f'preapplication_response_{scope}',
+            comment_ids=[comment_id],
+            action_ids=[],
+            element_ids=[],
+            context_policy=ContextPolicy.RESPONSE_CONTEXT,
+        )
+    
 
     left, right = st.columns(2)
     with left:
@@ -249,15 +269,16 @@ def _render_comment_package_approval(
                 value=record.get('exact_comment', ''),
                 disabled=True,
                 height=180,
+                key=f'exact_comment_{scope}',
                 label_visibility='collapsed',
             )
     with right:
         with st.container(border=True):
             st.markdown('**Current proposed response**')
-            st.write(
-                record.get('proposed_response')
-                or 'No response has been drafted yet.'
-            )
+            st.text(record.get('proposed_response') or 'No response has been drafted yet.')
+            if record.get('approved_response') is not None:
+                st.markdown('**Recorded approved response**')
+                st.text(record['approved_response'])
 
     st.markdown('**All linked manuscript changes**')
     if proposed_changes:
@@ -269,6 +290,8 @@ def _render_comment_package_approval(
                     'Operation': item.get('operation'),
                     'Text approval': item.get('text_approval_state'),
                     'Manual': item.get('manual_handling_required'),
+                    'Highlight': item.get('highlight'),
+                    'Target IDs': ', '.join(item.get('target_element_ids', [])),
                     'Approved manuscript text': item.get(
                         'approved_manuscript_text'
                     ),
@@ -282,23 +305,23 @@ def _render_comment_package_approval(
             with st.expander(
                 f"{change.get('draft_id')} · {change.get('target_section')}"
             ):
-                st.text_area(
-                    'Original text',
-                    value=change.get('original_text_snapshot') or '',
-                    disabled=True,
-                    key=f"old_{comment_id}_{change.get('draft_id')}",
-                )
-                st.text_area(
-                    'Researcher-approved manuscript text',
-                    value=change.get('approved_manuscript_text') or '',
-                    disabled=True,
-                    key=f"new_{comment_id}_{change.get('draft_id')}",
-                )
+                st.caption(f"Action: {change.get('action_id')} · Highlight: {change.get('highlight')} · Target: {', '.join(change.get('target_element_ids', []))}")
+                old, new = st.columns(2)
+                with old:
+                    st.text_area('Original text', value=change.get('original_text_snapshot') or '',
+                                 disabled=True, height=180, key=f"old_{scope}_{change.get('draft_id')}")
+                with new:
+                    st.text_area('Researcher-approved manuscript text', value=change.get('approved_manuscript_text') or '',
+                                 disabled=True, height=180, key=f"new_{scope}_{change.get('draft_id')}")
     else:
         st.info(
             'This comment has no linked manuscript change; its response still '
             'requires a decision.'
         )
+
+    if locked or not allowed['record_comment_approval']:
+        st.caption('Recorded authorized drafts: ' + (', '.join(record.get('approved_draft_ids', [])) or 'None'))
+        return
 
     eligible_defaults = [
         item['draft_id']
@@ -306,13 +329,13 @@ def _render_comment_package_approval(
         if item.get('text_approval_state') == 'APPROVED'
         and not item.get('manual_handling_required')
     ]
-    related_ids = list(record.get('related_draft_ids', []))
+    related_ids = eligible_defaults
     decision_options = [item.value for item in CommentApprovalDecision]
-    with st.form(f'comment_package_decision_{comment_id}', border=True):
+    with st.form(f'comment_package_decision_{scope}', border=True):
         proposed_response = st.text_area(
             'Proposed response (editable before approval)',
             value=record.get('proposed_response', ''),
-            height=180,
+            height=180, key=f'package_response_{scope}',
         )
         decision = st.selectbox(
             'Explicit package decision',
@@ -320,8 +343,9 @@ def _render_comment_package_approval(
             index=(
                 decision_options.index(record['decision'])
                 if record.get('decision') in decision_options
-                else 0
+                else None
             ),
+            placeholder='Select an explicit decision', key=f'package_choice_{scope}',
         )
         approved_drafts = st.multiselect(
             'Exact linked drafts authorized for application',
@@ -331,27 +355,29 @@ def _render_comment_package_approval(
                 for item in record.get('approved_draft_ids', eligible_defaults)
                 if item in related_ids
             ],
-            help='A shared draft must be authorized under every linked comment.',
+            help='Only exact-text-approved, non-manual drafts are selectable. Shared drafts require all linked approvals.',
+            key=f'package_drafts_{scope}',
         )
         modified_response = st.text_area(
             'Researcher-modified final response',
-            value=record.get('author_modified_response') or '',
+            value=record.get('author_modified_response') or '', key=f'package_modified_{scope}',
         )
         maker = st.text_input(
-            'Decision maker', value=record.get('decision_maker') or actor
+            'Decision maker', value=record.get('decision_maker') or actor, key=f'package_maker_{scope}'
         )
         note = st.text_area(
             'Author note / defer or rejection rationale',
-            value=record.get('author_note') or '',
+            value=record.get('author_note') or '', key=f'package_note_{scope}',
         )
         evidence = st.text_area(
-            'Evidence request', value=record.get('evidence_request') or ''
+            'Evidence request', value=record.get('evidence_request') or '', key=f'package_evidence_{scope}'
         )
         rewrite = st.text_area(
-            'Rewrite instruction', value=record.get('rewrite_instruction') or ''
+            'Rewrite instruction', value=record.get('rewrite_instruction') or '', key=f'package_rewrite_{scope}'
         )
         confirmed = st.checkbox(
-            'I reviewed the exact comment, response, and every linked change shown above.'
+            'I reviewed the exact comment, response, and every linked change shown above.',
+            key=f'package_confirm_{scope}'
         )
         submitted_package = st.form_submit_button(
             'Record atomic comment-package decision',
@@ -359,6 +385,9 @@ def _render_comment_package_approval(
             disabled=not allowed['record_comment_approval'],
         )
     if submitted_package:
+        if decision is None:
+            st.error('Select an explicit package decision before recording it.')
+            return
         if not confirmed:
             st.error('Explicit review confirmation is required.')
             return
@@ -375,6 +404,7 @@ def _render_comment_package_approval(
                 author_note=note or None,
                 evidence_request=evidence or None,
                 rewrite_instruction=rewrite or None,
+                expected_review_hash=review_hash,
             )
             st.success('The complete decision package was saved to the audit trail.')
             st.rerun()

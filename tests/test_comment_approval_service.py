@@ -152,3 +152,52 @@ def test_incomplete_approval_packet_blocks_application(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match='current comment inventory'):
         apply_approved_revisions(root, MANUSCRIPT)
     assert not (root / 'outputs' / 'Revised_Manuscript_Highlighted.docx').exists()
+
+
+@pytest.mark.parametrize('mutation', ['source_comment', 'draft', 'display', 'response'])
+def test_review_snapshot_rejects_stale_decision(tmp_path: Path, mutation: str) -> None:
+    from scholarly_revision.services.comment_approval_service import (
+        prepare_comment_approval, record_comment_approval_decision, review_record_fingerprint,
+    )
+    root = make_phase5_project(tmp_path)
+    complete_and_import_drafts(root)
+    decide_all_drafts(root)
+    prepare_comment_approval(root)
+    path = root / 'working' / 'comment_approval_working.json'
+    payload = read_json(path)
+    record = next(item for item in payload['records'] if item['proposed_changes'])
+    fingerprint = review_record_fingerprint(record)
+    if mutation == 'source_comment':
+        source = root / 'working' / 'reviewer_comments.json'
+        data = read_json(source)
+        data[0]['original_comment'] += ' Synthetic additional concern.'
+        write_json(source, data)
+    elif mutation == 'draft':
+        source = root / 'working' / 'revision_drafts.json'
+        data = read_json(source)
+        data['drafts'][0]['draft']['drafting_rationale'] = 'Changed synthetic rationale.'
+        write_json(source, data)
+    elif mutation == 'display':
+        record['proposed_changes'][0]['approved_manuscript_text'] = 'Tampered synthetic preview.'
+        write_json(path, payload)
+    else:
+        record['proposed_response'] = 'A newly imported synthetic response.'
+        write_json(path, payload)
+    before = path.read_bytes()
+    with pytest.raises(ValueError, match='stale|exact reviewer comment changed'):
+        record_comment_approval_decision(
+            root, comment_id=record['comment_id'], proposed_response='Synthetic response.',
+            decision='APPROVE_PACKAGE', decision_maker='anonymous-author',
+            approved_draft_ids=[], expected_review_hash=fingerprint,
+        )
+    assert path.read_bytes() == before
+    assert not (root / 'working' / 'comment_approval_packet.json').exists()
+
+
+def test_review_widget_scope_is_project_and_snapshot_specific(tmp_path: Path) -> None:
+    from scholarly_revision.ui.pages.text_approval_v9 import review_widget_scope
+    record = {'comment_id': 'R1-C01', 'proposed_response': 'Synthetic first response'}
+    first = review_widget_scope(tmp_path / 'project-a', record)
+    assert first != review_widget_scope(tmp_path / 'project-b', record)
+    assert first != review_widget_scope(tmp_path / 'project-a', dict(record, proposed_response='Changed'))
+    assert first == review_widget_scope(tmp_path / 'project-a', record)
