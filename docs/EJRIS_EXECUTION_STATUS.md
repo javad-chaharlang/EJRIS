@@ -1,6 +1,6 @@
 # EJRIS execution status
 
-Architecture authority: [EJRIS_ARCHITECTURE_V1.md](EJRIS_ARCHITECTURE_V1.md). Implementation map: [EJRIS_CODE_MAPPING.md](EJRIS_CODE_MAPPING.md). Development branch: ejris/stabilization-v0.6; [draft PR #1](https://github.com/javad-chaharlang/scholarly-manuscript-revision-agent/pull/1).
+Architecture authority: [EJRIS_ARCHITECTURE_V1.md](EJRIS_ARCHITECTURE_V1.md). Implementation map: [EJRIS_CODE_MAPPING.md](EJRIS_CODE_MAPPING.md). Development branch: ejris/stabilization-v0.6; [draft PR #1](https://github.com/javad-chaharlang/EJRIS/pull/1).
 
 ## M0 — baseline stabilization (open)
 
@@ -8,13 +8,13 @@ Evidence recorded 2026-12-06. Results below belong to exact revisions, not all s
 
 | Commit | Change | Recorded CI evidence |
 | --- | --- | --- |
-| df1ae99 | Architecture synchronization | Both Python versions: 229/231 passed; two UI rerun failures. [Run](https://github.com/javad-chaharlang/scholarly-manuscript-revision-agent/actions/runs/47642716883) |
-| 7426062 | Scope uploads, validate paths and archive limits, add actual browser regression | Both Python versions: 241/241 passed; browser failed workspace selection. [Run](https://github.com/javad-chaharlang/scholarly-manuscript-revision-agent/actions/runs/47643433189) |
-| a226b12 | Preserve replaced projects; registry and exact document mutation guards | Both Python versions: 246/246 passed; browser still failed. [Run](https://github.com/javad-chaharlang/scholarly-manuscript-revision-agent/actions/runs/47643633534) |
-| 4dbec76 | Resolve navigation before shared widgets, persist project selection | Browser: 1 passed (workspace/language/new browser session); Python regression failed on a nonserializable local formatter. [Run](https://github.com/javad-chaharlang/scholarly-manuscript-revision-agent/actions/runs/47643764246) |
-| 48a1344 | Replace local formatter with top-level serializable function and primitive label map | Python 3.11: 246 passed; Python 3.12: 246 passed; real Chromium: 1 passed. [Run](https://github.com/javad-chaharlang/scholarly-manuscript-revision-agent/actions/runs/47643964909) |
+| df1ae99 | Architecture synchronization | Both Python versions: 229/231 passed; two UI rerun failures. [Run](https://github.com/javad-chaharlang/EJRIS/actions/runs/47642716883) |
+| 7426062 | Scope uploads, validate paths and archive limits, add actual browser regression | Both Python versions: 241/241 passed; browser failed workspace selection. [Run](https://github.com/javad-chaharlang/EJRIS/actions/runs/47643433189) |
+| a226b12 | Preserve replaced projects; registry and exact document mutation guards | Both Python versions: 246/246 passed; browser still failed. [Run](https://github.com/javad-chaharlang/EJRIS/actions/runs/47643633534) |
+| 4dbec76 | Resolve navigation before shared widgets, persist project selection | Browser: 1 passed (workspace/language/new browser session); Python regression failed on a nonserializable local formatter. [Run](https://github.com/javad-chaharlang/EJRIS/actions/runs/47643764246) |
+| 48a1344 | Replace local formatter with top-level serializable function and primitive label map | Python 3.11: 246 passed; Python 3.12: 246 passed; real Chromium: 1 passed. [Run](https://github.com/javad-chaharlang/EJRIS/actions/runs/47643964909) |
 
-The three CI jobs passed on the same head `48a13442e4b618a3cd53045e965cb2a025c8ed19`. The public development snapshot is available at [this immutable source tree](https://github.com/javad-chaharlang/scholarly-manuscript-revision-agent/tree/48a13442e4b618a3cd53045e965cb2a025c8ed19). M0 remains open: confidentiality/history audit and full recovery/acceptance evidence are not yet complete. The changed-file inventory contains source, tests, schemas and documentation; no new binary research artifacts were identified. This is not a content/history confidentiality certification. Do not merge while the evidence is incomplete. No production or final MVP release is claimed.
+The three CI jobs passed on the same head `48a13442e4b618a3cd53045e965cb2a025c8ed19`. The public development snapshot is available at [this immutable source tree](https://github.com/javad-chaharlang/EJRIS/tree/48a13442e4b618a3cd53045e965cb2a025c8ed19). M0 remains open: confidentiality/history audit and full recovery/acceptance evidence are not yet complete. The changed-file inventory contains source, tests, schemas and documentation; no new binary research artifacts were identified. This is not a content/history confidentiality certification. Do not merge while the evidence is incomplete. No production or final MVP release is claimed.
 
 ## Remaining architecture gates
 
@@ -26,5 +26,9 @@ For each iteration: inspect exact head and CI, identify a concrete defect, imple
 
 ## UI iterations (L1/L2, G2/G3)
 
-- `3b0f54f`: dashboard hierarchy, localized privacy, compact project context and visual artifact capture. [CI](https://github.com/javad-chaharlang/scholarly-manuscript-revision-agent/actions/runs/47645197766): 246 passed on each Python version, 1 real browser test passed. [Synthetic screenshots](https://github.com/javad-chaharlang/scholarly-manuscript-revision-agent/actions/runs/47645197766/artifacts/15986056347) uploaded; visual inspection not yet certified.
-- Next increment: review workspace and stale snapshot validation, regression pending for exact new commit.
+- `3b0f54f`: dashboard hierarchy, localized privacy, compact project context and visual artifact capture. [CI](https://github.com/javad-chaharlang/EJRIS/actions/runs/47645197766): 246 passed on each Python version, 1 real browser test passed. [Synthetic screenshots](https://github.com/javad-chaharlang/EJRIS/actions/runs/47645197766/artifacts/15986056347) uploaded; visual inspection not yet certified.
+- `7e7835b`: comment-centric review workspace and stale snapshot validation. [CI](https://github.com/javad-chaharlang/EJRIS/actions/runs/47646474778): 251 passed on each Python version, 1 real Chromium test passed. Visual inspection, complete approval interaction tests and remaining M0/M1 gates are open.
+
+## Repository identity
+
+The existing repository was renamed to [EJRIS](https://github.com/javad-chaharlang/EJRIS), retaining the same repository ID, branches, history and PR #1. Project identity: Extensible Research Intelligence System. Python distribution and import names remain unchanged for compatibility. The rename is not a software release.
