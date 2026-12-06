@@ -1,0 +1,25 @@
+# EJRIS execution status
+
+Architecture authority: [EJRIS_ARCHITECTURE_V1.md](EJRIS_ARCHITECTURE_V1.md). Implementation map: [EJRIS_CODE_MAPPING.md](EJRIS_CODE_MAPPING.md). Development branch: ejris/stabilization-v0.6; [draft PR #1](https://github.com/javad-chaharlang/scholarly-manuscript-revision-agent/pull/1).
+
+## M0 — baseline stabilization (open)
+
+Evidence recorded 2026-12-06. Results below belong to exact revisions, not all subsequent commits.
+
+| Commit | Change | Recorded CI evidence |
+| --- | --- | --- |
+| df1ae99 | Architecture synchronization | Both Python versions: 229/231 passed; two UI rerun failures. [Run](https://github.com/javad-chaharlang/scholarly-manuscript-revision-agent/actions/runs/47642716883) |
+| 7426062 | Scope uploads, validate paths and archive limits, add actual browser regression | Both Python versions: 241/241 passed; browser failed workspace selection. [Run](https://github.com/javad-chaharlang/scholarly-manuscript-revision-agent/actions/runs/47643433189) |
+| a226b12 | Preserve replaced projects; registry and exact document mutation guards | Both Python versions: 246/246 passed; browser still failed. [Run](https://github.com/javad-chaharlang/scholarly-manuscript-revision-agent/actions/runs/47643633534) |
+| 4dbec76 | Resolve navigation before shared widgets, persist project selection | Browser: 1 passed (workspace/language/new browser session); Python regression failed on a nonserializable local formatter. [Run](https://github.com/javad-chaharlang/scholarly-manuscript-revision-agent/actions/runs/47643764246) |
+| 48a1344 | Replace local formatter with top-level serializable function and primitive label map | Python 3.11: 246 passed; Python 3.12: 246 passed; real Chromium: 1 passed. [Run](https://github.com/javad-chaharlang/scholarly-manuscript-revision-agent/actions/runs/47643964909) |
+
+The three CI jobs passed on the same head `48a13442e4b618a3cd53045e965cb2a025c8ed19`. The public development snapshot is available at [this immutable source tree](https://github.com/javad-chaharlang/scholarly-manuscript-revision-agent/tree/48a13442e4b618a3cd53045e965cb2a025c8ed19). M0 remains open: confidentiality/history audit and full recovery/acceptance evidence are not yet complete. The changed-file inventory contains source, tests, schemas and documentation; no new binary research artifacts were identified. This is not a content/history confidentiality certification. Do not merge while the evidence is incomplete. No production or final MVP release is claimed.
+
+## Remaining architecture gates
+
+- M1: W01–W12 complete with supported deterministic operations, evidence and approvals, guarded manual fallback for complex objects, full synthetic end-to-end output validation.
+- M2: working minimal reusable core/skill/provider/storage contracts, initial local memory, one independent domain-pack example; no empty skeletons.
+- M3: validated installation, recovery, private pilot and human visual/final QA; publish limitations and release only after required approvals.
+
+For each iteration: inspect exact head and CI, identify a concrete defect, implement a small tested change, verify the next CI, record evidence, then advance. Never claim completion from source inventory alone. Public code and anonymous synthetic fixtures only. Do not expose private inputs or weaken approval gates. No live model calls in CI.

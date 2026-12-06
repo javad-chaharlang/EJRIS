@@ -13,9 +13,11 @@ EJRIS is an evolving research-agent framework whose first and primary applicatio
 | Track | Status at architecture baseline |
 | --- | --- |
 | Default branch (main) | v0.4.0 implementation |
-| Stabilization candidate | v0.6.0, [draft PR #1](https://github.com/javad-chaharlang/scholarly-manuscript-revision-agent/pull/1); regression fixes ongoing |
+| Stabilization candidate | v0.6.0, [public development snapshot](https://github.com/javad-chaharlang/scholarly-manuscript-revision-agent/tree/48a13442e4b618a3cd53045e965cb2a025c8ed19); Python and browser CI passed; remaining M0 gates open |
 | Architecture V1.0 | Approved target for incremental development |
 | Production/public MVP release | Not yet certified |
+
+**Verified development snapshot — 2026-12-06:** [commit `48a1344`](https://github.com/javad-chaharlang/scholarly-manuscript-revision-agent/commit/48a13442e4b618a3cd53045e965cb2a025c8ed19) passed 246 tests on Python 3.11, 246 tests on Python 3.12 and 1 real Chromium browser regression. See the [CI run](https://github.com/javad-chaharlang/scholarly-manuscript-revision-agent/actions/runs/47643964909) and [execution status](docs/EJRIS_EXECUTION_STATUS.md). This is a public development checkpoint, not a certified MVP release; the candidate is not yet merged into main.
 
 See [Actions](https://github.com/javad-chaharlang/scholarly-manuscript-revision-agent/actions) for actual test results. Package version and architecture version are independent. The existing application is retained; the framework is being extracted incrementally, not rewritten from scratch.
 
