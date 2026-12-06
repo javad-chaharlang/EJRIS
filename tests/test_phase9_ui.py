@@ -177,8 +177,9 @@ def test_dashboard_apptest_with_project(tmp_path: Path) -> None:
     testing = pytest.importorskip('streamlit.testing.v1')
     from scripts.run_app import APP
     app = testing.AppTest.from_file(str(APP)).run(timeout=30)
-    app.sidebar.text_input[1].set_value(str(workspace)).run(timeout=30)
+    app.sidebar.text_input(key='global_workspace').set_value(str(workspace)).run(timeout=30)
     assert not app.exception
+    assert app.session_state['workspace_root'] == str(workspace)
     assert app.sidebar.selectbox
     assert any(
         'Anonymous synthetic manuscript' in item.value
@@ -203,8 +204,9 @@ def test_bilingual_switching_apptest() -> None:
     testing = pytest.importorskip('streamlit.testing.v1')
     from scripts.run_app import APP
     app = testing.AppTest.from_file(str(APP)).run(timeout=30)
-    app.sidebar.segmented_control[0].set_value('فارسی').run(timeout=30)
+    app.sidebar.segmented_control(key='ui_language_selector').set_value('فارسی').run(timeout=30)
     assert not app.exception
+    assert app.session_state['ui_language'] == 'fa'
     assert any('استودیوی بازنگری علمی' in item.value for item in app.markdown)
     assert any(item.label == 'ایجاد پروژه جدید' for item in app.button)
     assert any('شروع کار' in item.value for item in app.subheader)

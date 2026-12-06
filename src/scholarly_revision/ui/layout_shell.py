@@ -26,22 +26,30 @@ def _privacy_badges() -> None:
         )
 
 
+def _sync_language() -> None:
+    selected = st.session_state.get('ui_language_selector')
+    if selected in LANGUAGES:
+        st.session_state['ui_language'] = LANGUAGES[selected]
+
+
 def render_sidebar_brand() -> None:
     with st.sidebar:
-        product = t('product', st.session_state)
-        st.markdown(f'## :material/science: {product}')
+        brand = st.empty()
         _privacy_badges()
         current_code = st.session_state.get('ui_language', 'en')
         current_name = next(
             (name for name, code in LANGUAGES.items() if code == current_code),
             'English',
         )
+        if 'ui_language_selector' not in st.session_state:
+            st.session_state['ui_language_selector'] = current_name
         selected = st.segmented_control(
             t('language', st.session_state),
-            list(LANGUAGES), default=current_name,
-            key='ui_language_selector',
+            list(LANGUAGES), key='ui_language_selector',
+            on_change=_sync_language,
         )
         st.session_state['ui_language'] = LANGUAGES.get(selected or current_name, 'en')
+        brand.markdown(f"## :material/science: {t('product', st.session_state)}")
 
 
 def render_sidebar_project_context(

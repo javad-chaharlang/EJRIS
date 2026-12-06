@@ -66,21 +66,29 @@ def _renderer(
     return page
 
 
+def _sync_global_context() -> None:
+    '''Persist widget edits before rebuilding page navigation.'''
+    st.session_state['actor'] = st.session_state['global_actor']
+    st.session_state['workspace_root'] = st.session_state['global_workspace']
+
+
 def _context() -> tuple[Any | None, Any | None, str]:
     context_label = t('project_context', st.session_state)
     st.sidebar.markdown(f'### {context_label}')
+    if 'global_actor' not in st.session_state:
+        st.session_state['global_actor'] = st.session_state.get('actor', '')
+    if 'global_workspace' not in st.session_state:
+        st.session_state['global_workspace'] = st.session_state.get('workspace_root', '')
     actor = st.sidebar.text_input(
         t('decision_maker', st.session_state),
-        value=st.session_state.get('actor', ''),
-        key='global_actor',
+        key='global_actor', on_change=_sync_global_context,
     )
-    st.session_state['actor'] = actor
     workspace = st.sidebar.text_input(
         t('workspace_root', st.session_state),
-        value=st.session_state.get('workspace_root', ''),
         help=t('getting_started_hint', st.session_state),
-        key='global_workspace',
+        key='global_workspace', on_change=_sync_global_context,
     )
+    st.session_state['actor'] = actor
     st.session_state['workspace_root'] = workspace
     if not workspace.strip():
         return None, None, actor
