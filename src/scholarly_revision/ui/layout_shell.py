@@ -41,8 +41,7 @@ def render_sidebar_brand() -> None:
             (name for name, code in LANGUAGES.items() if code == current_code),
             'English',
         )
-        if 'ui_language_selector' not in st.session_state:
-            st.session_state['ui_language_selector'] = current_name
+        st.session_state['ui_language_selector'] = current_name
         selected = st.segmented_control(
             t('language', st.session_state),
             list(LANGUAGES), key='ui_language_selector',

@@ -29,6 +29,10 @@ def project_status_banner(orchestrator: Any, project_root: str) -> None:
         st.caption('Next: ' + str(status.get('next_recommended_action')))
 
 
+def _sync_project_selection() -> None:
+    st.session_state['project_id'] = st.session_state.get('global_project_selection')
+
+
 def render_project_selector(orchestrator: Any) -> Any:
     projects = orchestrator.registry.list_projects()
     if not projects:
@@ -37,18 +41,20 @@ def render_project_selector(orchestrator: Any) -> Any:
             icon=':material/folder_off:',
         )
         return None
-    by_label = {
-        f'{item.project_name} · {item.manuscript_id} · '
-        f'{status_label(item.state, st.session_state)}': item
-        for item in projects
-    }
-    selected = by_label[
-        st.sidebar.selectbox(t('project', st.session_state), list(by_label))
-    ]
-    set_active_project(
-        st.session_state, project_id=selected.project_id,
-        project_root=selected.project_root,
+    by_id = {item.project_id: item for item in projects}
+    current = st.session_state.get('project_id')
+    st.session_state['global_project_selection'] = current if current in by_id else projects[0].project_id
+    selected_id = st.sidebar.selectbox(
+        t('project', st.session_state), list(by_id),
+        key='global_project_selection', on_change=_sync_project_selection,
+        format_func=lambda key: (
+            f'{by_id[key].project_name} · {by_id[key].manuscript_id} · '
+            f'{status_label(by_id[key].state, st.session_state)}'
+        ),
     )
+    selected = by_id[selected_id]
+    set_active_project(st.session_state, project_id=selected.project_id,
+                       project_root=selected.project_root)
     return selected
 
 

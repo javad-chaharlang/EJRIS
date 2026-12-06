@@ -67,37 +67,59 @@ def _renderer(
 
 
 def _sync_global_context() -> None:
-    '''Persist widget edits before rebuilding page navigation.'''
-    st.session_state['actor'] = st.session_state['global_actor']
-    st.session_state['workspace_root'] = st.session_state['global_workspace']
+    '''Keep canonical state separate from widget identity across page reruns.'''
+    state = st.session_state
+    state['actor'] = state.get('global_actor', state.get('actor', ''))
+    previous = state.get('workspace_root', '')
+    state['workspace_root'] = state.get('global_workspace', previous)
+    if state['workspace_root'] != previous:
+        state['project_id'] = None
+        state['project_root'] = None
+        state.pop('global_project_selection', None)
 
 
-def _context() -> tuple[Any | None, Any | None, str]:
-    context_label = t('project_context', st.session_state)
-    st.sidebar.markdown(f'### {context_label}')
-    if 'global_actor' not in st.session_state:
-        st.session_state['global_actor'] = st.session_state.get('actor', '')
-    if 'global_workspace' not in st.session_state:
-        st.session_state['global_workspace'] = st.session_state.get('workspace_root', '')
-    actor = st.sidebar.text_input(
-        t('decision_maker', st.session_state),
-        key='global_actor', on_change=_sync_global_context,
-    )
-    workspace = st.sidebar.text_input(
-        t('workspace_root', st.session_state),
-        help=t('getting_started_hint', st.session_state),
-        key='global_workspace', on_change=_sync_global_context,
-    )
-    st.session_state['actor'] = actor
-    st.session_state['workspace_root'] = workspace
+def _resolve_context() -> tuple[Any | None, Any | None, str, str | None]:
+    state = st.session_state
+    workspace = str(state.get('workspace_root', ''))
+    actor = str(state.get('actor', ''))
     if not workspace.strip():
-        return None, None, actor
+        state['project_id'] = None
+        state['project_root'] = None
+        return None, None, actor, None
     try:
         service = OrchestratorService(Path(workspace))
-        return service, render_project_selector(service), actor
+        projects = service.registry.list_projects()
+        selected = next((p for p in projects if p.project_id == state.get('project_id')), None)
+        if selected is None and projects:
+            selected = projects[0]
+        if selected is not None:
+            state['project_id'] = selected.project_id
+            state['project_root'] = selected.project_root
+        else:
+            state['project_id'] = None
+            state['project_root'] = None
+        return service, selected, actor, None
     except Exception as exc:
-        st.sidebar.error(redact_exception(exc))
-        return None, None, actor
+        state['project_id'] = None
+        state['project_root'] = None
+        return None, None, actor, redact_exception(exc)
+
+
+def _render_context(service: Any, selected: Any, error: str | None) -> None:
+    state = st.session_state
+    st.sidebar.markdown(f"### {t('project_context', state)}")
+    # Canonical values survive even if Streamlit discards a page-scoped widget.
+    state['global_actor'] = state.get('actor', '')
+    state['global_workspace'] = state.get('workspace_root', '')
+    st.sidebar.text_input(t('decision_maker', state), key='global_actor',
+                          on_change=_sync_global_context)
+    st.sidebar.text_input(t('workspace_root', state), key='global_workspace',
+                          help=t('getting_started_hint', state),
+                          on_change=_sync_global_context)
+    if error:
+        st.sidebar.error(error)
+    elif service is not None:
+        render_project_selector(service)
 
 
 def main() -> None:
@@ -108,9 +130,7 @@ def main() -> None:
         initial_sidebar_state='expanded',
     )
     initialize_session(st.session_state)
-    render_sidebar_brand()
-    apply_theme(rtl=is_rtl(st.session_state))
-    orchestrator, selected, actor = _context()
+    orchestrator, selected, actor, context_error = _resolve_context()
     state: ProjectState | None = None
     if selected is not None:
         state = ProjectStateService(selected.project_root).load().state
@@ -133,13 +153,18 @@ def main() -> None:
             _renderer(spec, orchestrator, selected, actor, handles),
             title=t(spec.key, st.session_state),
             icon=spec.icon,
-            url_path=spec.url_path,
+            url_path=None if spec.key == 'dashboard' else spec.url_path,
             default=spec.key == 'dashboard',
         )
         handles[spec.key] = page
         group_label = t(group_keys[spec.group], st.session_state)
         grouped.setdefault(group_label, []).append(page)
+    # Establish the current page before rendering any shared widgets. Their
+    # callbacks update canonical state before this entrypoint reruns.
     current = st.navigation(grouped, position='top', expanded=True)
+    render_sidebar_brand()
+    apply_theme(rtl=is_rtl(st.session_state))
+    _render_context(orchestrator, selected, context_error)
     render_sidebar_project_context(selected, orchestrator)
     render_sidebar_system_controls(
         handles,
