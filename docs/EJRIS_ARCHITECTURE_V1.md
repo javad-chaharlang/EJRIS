@@ -2,7 +2,7 @@
 
 **Status:** Approved architecture baseline for development, 2026-12-06.  
 **Scope:** Local-first research-agent framework; manuscript revision is the first and primary application.  
-**Baseline implementation:** main v0.4.0; preserved v0.6.0 candidate from commit `9a80a21e4d4a2245e9cdc4118e515dd87f1fb00f`, under [stabilization PR #1](../../pull/1).  
+**Baseline implementation:** main v0.4.0; preserved v0.6.0 candidate from commit `9a80a21e4d4a2245e9cdc4118e515dd87f1fb00f`, under [stabilization PR #1](https://github.com/javad-chaharlang/scholarly-manuscript-revision-agent/pull/1).  
 **Normative intent:** target design, not certification of implemented capabilities. Existing behavior and mandatory safety gates remain in force until a tested migration changes them.
 
 ## 1. Product and architectural decisions

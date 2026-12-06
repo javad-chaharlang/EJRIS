@@ -1,4 +1,6 @@
-# Architecture
+# Architecture — existing implementation reference
+
+> The approved target design is [EJRIS Architecture V1.0](EJRIS_ARCHITECTURE_V1.md). See the [architecture-to-code mapping](EJRIS_CODE_MAPPING.md) for migration decisions. The following sections describe the historical implementation and design context, not the current target contract.
 
 ## Phase 10 application architecture
 

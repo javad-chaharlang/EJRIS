@@ -6,18 +6,18 @@ EJRIS is an evolving research-agent framework whose first and primary applicatio
 
 > **Architecture baseline: V1.0 — approved design, 2026-12-06.** The architecture below is the development target, not a claim that every component is implemented or validated.
 
-[Architecture specification](docs/EJRIS_ARCHITECTURE_V1.md) · [Architecture-to-code mapping](docs/EJRIS_CODE_MAPPING.md) · [Existing implementation](docs/architecture.md) · [Manuscript revision skill](.agents/skills/manuscript-revision/SKILL.md) · [Development PR #1](../../pull/1)
+[Architecture specification](docs/EJRIS_ARCHITECTURE_V1.md) · [Architecture-to-code mapping](docs/EJRIS_CODE_MAPPING.md) · [Existing implementation](docs/architecture.md) · [Manuscript revision skill](.agents/skills/manuscript-revision/SKILL.md) · [Development PR #1](https://github.com/javad-chaharlang/scholarly-manuscript-revision-agent/pull/1)
 
 ## Project status
 
 | Track | Status at architecture baseline |
 | --- | --- |
 | Default branch (main) | v0.4.0 implementation |
-| Stabilization candidate | v0.6.0, [draft PR #1](../../pull/1); regression fixes ongoing |
+| Stabilization candidate | v0.6.0, [draft PR #1](https://github.com/javad-chaharlang/scholarly-manuscript-revision-agent/pull/1); regression fixes ongoing |
 | Architecture V1.0 | Approved target for incremental development |
 | Production/public MVP release | Not yet certified |
 
-See [Actions](../../actions) for actual test results. Package version and architecture version are independent. The existing application is retained; the framework is being extracted incrementally, not rewritten from scratch.
+See [Actions](https://github.com/javad-chaharlang/scholarly-manuscript-revision-agent/actions) for actual test results. Package version and architecture version are independent. The existing application is retained; the framework is being extracted incrementally, not rewritten from scratch.
 
 ## What EJRIS is designed to do
 
