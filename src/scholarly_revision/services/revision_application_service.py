@@ -36,6 +36,7 @@ from scholarly_revision.services.revision_drafting_service import (
 from scholarly_revision.tools.docx_clean_copy import (
     create_clean_copy,
     validate_text_equivalence,
+    validate_package_equivalence,
 )
 from scholarly_revision.tools.docx_highlight_manager import audit_revision_highlights
 from scholarly_revision.tools.docx_revision_applier import apply_docx_revisions
@@ -248,6 +249,7 @@ def apply_approved_revision_texts(
             'highlight_audit': clean_audit,
         },
         'text_equivalent': True,
+        'package_equivalent': True,
         'approval_inferred': False,
         'preapplication_comment_approval_enforced': True,
         'comment_approval_packet': APPROVAL_PACKET,
@@ -297,6 +299,7 @@ def verify_revision_output_package(
     checks['highlighted_clean_text_equivalent'] = validate_text_equivalence(
         highlighted, clean
     )
+    checks['highlighted_clean_package_equivalent'] = validate_package_equivalence(highlighted, clean)
     highlighted_audit = audit_revision_highlights(highlighted)
     clean_audit = audit_revision_highlights(clean)
     checks['highlight_policy_valid'] = bool(highlighted_audit['passed'])

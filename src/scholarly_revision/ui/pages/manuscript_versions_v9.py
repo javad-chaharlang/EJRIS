@@ -36,6 +36,20 @@ def render(orchestrator, project_root, actor) -> None:
     if versions:
         st.dataframe(versions, hide_index=True)
     else: empty_state('No immutable versions yet', 'Versions appear after approved text is applied.')
+    verification = load_json(root / 'audit' / 'revision_output_verification_report.json', {})
+    if verification:
+        with st.container(border=True):
+            st.subheader('Document integrity', anchor=False)
+            checks = verification.get('checks', {})
+            for label, key in (
+                ('Source unchanged', 'source_document_unchanged'),
+                ('Marked / clean text equivalence', 'highlighted_clean_text_equivalent'),
+                ('Marked / clean package equivalence', 'highlighted_clean_package_equivalent'),
+                ('Version hashes', 'output_hashes_exist_and_match'),
+            ):
+                value = checks.get(key)
+                st.write(label + ': ' + ('Passed' if value is True else 'Failed' if value is False else 'Not checked'))
+            st.caption('Recorded deterministic checks; visual inspection remains required. Reverify after document edits.')
     st.subheader('Output artifacts', anchor=False)
     for row in orchestrator.file_inventory(root):
         if row['role'] != 'outputs': continue
