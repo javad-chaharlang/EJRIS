@@ -1,0 +1,35 @@
+name: Offline regression
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+      - 'ejris/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ['3.11', '3.12']
+    env:
+      PYTHONUTF8: '1'
+      STREAMLIT_BROWSER_GATHER_USAGE_STATS: 'false'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Install package and test dependencies
+        run: python -m pip install -e '.[dev]'
+      - name: Compile Python sources
+        run: python -m compileall -q src scripts tests
+      - name: Run synthetic regression tests
+        run: python -m pytest -ra
