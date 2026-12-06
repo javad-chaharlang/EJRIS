@@ -2,7 +2,7 @@
 
 **Status:** initial implementation map, 2026-12-06.  
 **Target authority:** [EJRIS_ARCHITECTURE_V1.md](EJRIS_ARCHITECTURE_V1.md).  
-**Inventory snapshot:** stabilization commit `40255e2eb198a51581a9630fcd74536a9ca80eb0` ([PR #1](https://github.com/javad-chaharlang/scholarly-manuscript-revision-agent/pull/1)). Main may not yet include all files below. File presence and static review do not certify runtime behavior.
+**Inventory snapshot:** stabilization commit `40255e2eb198a51581a9630fcd74536a9ca80eb0` ([PR #1](https://github.com/javad-chaharlang/EJRIS/pull/1)). Main may not yet include all files below. File presence and static review do not certify runtime behavior.
 
 Paths in the table are relative to `src/scholarly_revision/` unless otherwise noted. Preserve the existing implementation first; do not generate empty parallel packages merely to match the diagram.
 
@@ -39,7 +39,7 @@ Paths in the table are relative to `src/scholarly_revision/` unless otherwise no
 
 Every change references the applicable L/P/W/G/QA identifier, explains the concrete gap, includes tests, and preserves private workspace compatibility or provides an explicit migration. Keep the existing branch stable and do not merge failed CI. No fabricated test results. Establish measured baselines before performance optimization.
 
-At the snapshot, main remained v0.4.0 and the v0.6 candidate was in a draft PR. The latest candidate CI was unsuccessful; this mapping does not resolve or override that blocker. See [PR #1](https://github.com/javad-chaharlang/scholarly-manuscript-revision-agent/pull/1) and [Actions](https://github.com/javad-chaharlang/scholarly-manuscript-revision-agent/actions).
+At the snapshot, main remained v0.4.0 and the v0.6 candidate was in a draft PR. The latest candidate CI was unsuccessful; this mapping does not resolve or override that blocker. See [PR #1](https://github.com/javad-chaharlang/EJRIS/pull/1) and [Actions](https://github.com/javad-chaharlang/EJRIS/actions).
 
 ## Status vocabulary
 
