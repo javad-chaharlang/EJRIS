@@ -396,3 +396,51 @@ def test_cleanup_refuses_unrelated_directory(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match='without a wizard manifest'):
         clear_draft(draft_id=unrelated.name, draft_directory=unrelated)
     assert precious.exists()
+
+
+def test_restore_replaces_stale_state_and_rechecks_missing_files(tmp_path: Path) -> None:
+    first_id, first, old_reviewer, old_manuscript = _saved_records(tmp_path / 'old')
+    draft_id, draft, reviewer, manuscript = _saved_records(tmp_path / 'new')
+    write_manifest(draft_id=draft_id, draft_directory=draft,
+                   form_metadata={'wiz_project_name': 'New synthetic draft'},
+                   uploads={REVIEWER_ROLE: reviewer, MANUSCRIPT_ROLE: manuscript},
+                   current_step=5)
+    candidate = find_recoverable_drafts(draft.parent)[0]
+    Path(manuscript['temporary_path']).unlink()
+    state = {'reviewer': old_reviewer, 'manuscript': old_manuscript,
+             'wiz_title': 'Old synthetic title', 'workspace_root': 'active-workspace',
+             'manuscript_replace_mode': True}
+    restore_manifest(candidate, state, role_record_keys={
+        REVIEWER_ROLE: 'reviewer', MANUSCRIPT_ROLE: 'manuscript'})
+    assert state['reviewer'] == reviewer
+    assert 'manuscript' not in state and 'manuscript_replace_mode' not in state
+    assert 'wiz_title' not in state
+    assert state['wizard_step'] == 3
+    assert state['workspace_root'] == 'active-workspace'
+    assert Path(old_manuscript['temporary_path']).exists()
+
+
+def test_recovery_ignores_malformed_manifest(tmp_path: Path) -> None:
+    import json
+    draft_id, draft, reviewer, _ = _saved_records(tmp_path)
+    path = write_manifest(draft_id=draft_id, draft_directory=draft,
+                          form_metadata={'wiz_project_name': 'Synthetic'},
+                          uploads={REVIEWER_ROLE: reviewer}, current_step=3)
+    payload = json.loads(path.read_text(encoding='utf-8'))
+    payload['form_metadata'] = 'malformed'
+    path.write_text(json.dumps(payload), encoding='utf-8')
+    assert find_recoverable_drafts(draft.parent) == []
+
+
+def test_cleanup_checks_all_paths_before_deletion(tmp_path: Path) -> None:
+    from scholarly_revision.services.wizard_upload_service import clear_draft
+    draft_id, draft, reviewer, manuscript = _saved_records(tmp_path)
+    foreign = tmp_path / manuscript['safe_name']
+    foreign.write_bytes(b'preserve this synthetic file')
+    write_manifest(draft_id=draft_id, draft_directory=draft, form_metadata={},
+                   uploads={REVIEWER_ROLE: reviewer, MANUSCRIPT_ROLE: dict(manuscript, temporary_path=str(foreign))},
+                   current_step=3)
+    with pytest.raises(ValueError, match='outside its wizard draft'):
+        clear_draft(draft_id=draft_id, draft_directory=draft)
+    assert Path(reviewer['temporary_path']).exists()
+    assert foreign.exists()

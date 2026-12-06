@@ -82,7 +82,10 @@ def default_draft_root() -> Path:
 
 
 def _checked_uploads(draft_directory: str | Path) -> Path:
-    draft = Path(draft_directory).expanduser().resolve()
+    raw_draft = Path(draft_directory).expanduser()
+    draft = raw_draft.resolve()
+    if raw_draft.is_symlink():
+        raise ValueError('unsafe symbolic link for wizard draft')
     if _is_within(draft, repository_root()):
         raise ValueError('wizard upload storage must be outside the Git repository')
     raw = draft / 'uploads'
@@ -387,6 +390,12 @@ def load_manifest(path: str | Path) -> dict[str, Any]:
     payload = json.loads(manifest_path.read_text(encoding='utf-8'))
     if not isinstance(payload, dict) or not payload.get('draft_id'):
         raise ValueError('wizard draft manifest is invalid')
+    if (not isinstance(payload.get('form_metadata'), dict)
+            or not isinstance(payload.get('uploads'), dict)
+            or not isinstance(payload.get('events', []), list)
+            or type(payload.get('current_step')) is not int
+            or not 1 <= payload['current_step'] <= 5):
+        raise ValueError('wizard draft manifest has invalid metadata or step')
     declared = Path(str(payload.get('draft_directory', ''))).expanduser().resolve()
     if declared != manifest_path.parent or str(payload['draft_id']) != declared.name:
         raise ValueError('wizard draft manifest location is invalid')
@@ -414,12 +423,16 @@ def find_recoverable_drafts(
             if key not in {'workspace_root', 'wiz_workspace'}
         ):
             continue
-        ready_uploads = {
-            role: record for role, record in uploads.items()
-            if role in ROLE_EXTENSIONS and isinstance(record, dict)
-            and validate_record(record, expected_role=role,
-                                draft_directory=manifest_path.parent)['ready']
-        }
+        ready_uploads = {}
+        for role, record in uploads.items():
+            if role not in ROLE_EXTENSIONS or not isinstance(record, dict):
+                continue
+            try:
+                if validate_record(record, expected_role=role,
+                                   draft_directory=manifest_path.parent)['ready']:
+                    ready_uploads[role] = record
+            except (TypeError, ValueError, OSError):
+                continue
         manifest['uploads'] = ready_uploads
         candidates.append(manifest)
     candidates.sort(key=lambda item: str(item.get('modified_at', '')), reverse=True)
@@ -430,21 +443,43 @@ def restore_manifest(
     manifest: Mapping[str, Any], state: MutableMapping[str, Any],
     *, role_record_keys: Mapping[str, str],
 ) -> None:
-    state['new_project_draft_id'] = str(manifest['draft_id'])
-    state['new_project_draft_directory'] = str(manifest['draft_directory'])
-    state['wizard_step'] = max(1, min(5, int(manifest.get('current_step', 1))))
-    for key, value in dict(manifest.get('form_metadata', {})).items():
-        if key in FORM_METADATA_KEYS:
+    directory = Path(str(manifest['draft_directory'])).expanduser()
+    # Reopen the authoritative manifest; a recovery list may be stale.
+    current = load_manifest(directory / MANIFEST_NAME)
+    if current['draft_id'] != manifest['draft_id']:
+        raise ValueError('wizard draft identity changed; select it again')
+    ready = {}
+    for role, record in current['uploads'].items():
+        if role in ROLE_EXTENSIONS and role in role_record_keys and isinstance(record, dict):
+            try:
+                if validate_record(record, expected_role=role, draft_directory=directory)['ready']:
+                    ready[role] = record
+            except (TypeError, ValueError, OSError):
+                continue
+    # Replace the entire draft state, never merge it with an unrelated project.
+    for key in FORM_METADATA_KEYS:
+        if key != 'workspace_root':
+            state.pop(key, None)
+    for record_key in role_record_keys.values():
+        for key in (record_key, f'{record_key}_error', f'{record_key}_replace_mode'):
+            state.pop(key, None)
+    state['new_project_draft_id'] = str(current['draft_id'])
+    state['new_project_draft_directory'] = str(directory.resolve())
+    step = current['current_step']
+    state['wizard_step'] = min(step, 3) if not set(REQUIRED_ROLES) <= ready.keys() else step
+    for key, value in current['form_metadata'].items():
+        if key in FORM_METADATA_KEYS and key != 'workspace_root':
             state[key] = value
-    for role, record in dict(manifest.get('uploads', {})).items():
-        record_key = role_record_keys.get(role)
-        if record_key and isinstance(record, dict):
-            state[record_key] = record
-    state['new_project_wizard_events'] = list(manifest.get('events', []))
+    for role, record in ready.items():
+        state[role_record_keys[role]] = record
+    state['new_project_wizard_events'] = list(current.get('events', []))
 
 
 def clear_draft(*, draft_id: str, draft_directory: str | Path) -> None:
-    directory = Path(draft_directory).expanduser().resolve()
+    raw = Path(draft_directory).expanduser()
+    if raw.is_symlink():
+        raise ValueError('refusing to clear a symbolic link')
+    directory = raw.resolve()
     base = directory.parent
     if directory.name != draft_id or base == directory or not _is_within(directory, base):
         raise ValueError('refusing to clear an unverified wizard draft directory')
@@ -455,13 +490,15 @@ def clear_draft(*, draft_id: str, draft_directory: str | Path) -> None:
         manifest_path = directory / MANIFEST_NAME
         if not manifest_path.is_file():
             raise ValueError('refusing to clear a directory without a wizard manifest')
-        load_manifest(manifest_path)
         # Never recursively delete an arbitrary directory based on a caller-supplied ID.
         # Remove only recorded, scoped files, then empty known draft directories.
         manifest = load_manifest(manifest_path)
         uploads = _checked_uploads(directory)
-        for record in manifest.get('uploads', {}).values():
-            remove_upload(record, draft_directory=directory)
+        # Validate all identities before deleting the first file.
+        paths = [_scoped_record_path(UploadRecord.from_dict(record), directory)
+                 for record in manifest.get('uploads', {}).values()]
+        for path in paths:
+            path.unlink(missing_ok=True)
         if uploads.is_dir() and not any(uploads.iterdir()):
             uploads.rmdir()
         if set(directory.iterdir()) == {manifest_path}:

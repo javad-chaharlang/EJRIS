@@ -32,3 +32,8 @@ For each iteration: inspect exact head and CI, identify a concrete defect, imple
 ## Repository identity
 
 The existing repository was renamed to [EJRIS](https://github.com/javad-chaharlang/EJRIS), retaining the same repository ID, branches, history and PR #1. Project identity: Extensible Research Intelligence System. Python distribution and import names remain unchanged for compatibility. The rename is not a software release.
+
+## M0 recovery and confidentiality increment
+
+- `65a73c5`: repository rename synchronization. [CI](https://github.com/javad-chaharlang/EJRIS/actions/runs/47657458056): 251 passed on each Python version; 1 browser test passed.
+- Next increment: revalidate recovered drafts at restore time, replace stale form state, return to required uploads if missing, prevalidate cleanup identities; add offline public-history hygiene job. The audit checks reachable refs, restricted paths, pinned fixture identities and selected credential signatures without printing matched content. This is not exhaustive secret detection or manual fixture content certification. New CI pending.

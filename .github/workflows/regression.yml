@@ -56,3 +56,15 @@ jobs:
           path: ui-screenshots/
           if-no-files-found: warn
           retention-days: 7
+
+  public-history-hygiene:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python scripts/audit_public_history.py

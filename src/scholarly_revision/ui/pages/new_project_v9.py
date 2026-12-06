@@ -69,9 +69,8 @@ def _ensure_draft() -> tuple[str, Path]:
     value = st.session_state.get('new_project_draft_directory')
     if draft_id and value:
         directory = Path(value).expanduser().resolve()
-        if directory.name == draft_id:
-            (directory / 'uploads').mkdir(parents=True, exist_ok=True)
-            return str(draft_id), directory
+        if directory.name == draft_id and not Path(value).expanduser().is_symlink():
+            return create_draft_directory(draft_root=directory.parent, draft_id=str(draft_id))
     draft_id, directory = create_draft_directory()
     st.session_state['new_project_draft_id'] = draft_id
     st.session_state['new_project_draft_directory'] = str(directory)
@@ -226,8 +225,9 @@ def _required_validation() -> tuple[list[dict[str, Any]], bool]:
     all_ready = True
     for role in (REVIEWER_ROLE, MANUSCRIPT_ROLE):
         spec = SPEC_BY_ROLE[role]
-        check = validate_record(st.session_state.get(spec.record_key),
-                                expected_role=role)
+        directory = st.session_state.get('new_project_draft_directory')
+        check = validate_record(st.session_state.get(spec.record_key) if directory else None,
+                                expected_role=role, draft_directory=directory)
         rows.append({
             'Role': role,
             'File name': check['file_name'] or 'Not saved',
@@ -328,8 +328,19 @@ def _clear_successful_draft() -> None:
 def _restore_latest_draft() -> None:
     candidates = st.session_state.get('new_project_recovery_candidates', [])
     if candidates:
-        restore_manifest(candidates[0], st.session_state,
-                         role_record_keys=ROLE_RECORD_KEYS)
+        try:
+            restore_manifest(candidates[0], st.session_state,
+                             role_record_keys=ROLE_RECORD_KEYS)
+        except (OSError, ValueError, TypeError) as exc:
+            st.session_state['new_project_recovery_error'] = str(exc)
+            st.session_state.pop('new_project_recovery_candidates', None)
+            return
+        # Native widget state may still contain values from a different draft.
+        for key in list(st.session_state):
+            if key.startswith('new_project_') and key.endswith('_widget'):
+                st.session_state.pop(key, None)
+        st.session_state.pop('wiz_privacy_confirm', None)
+        st.session_state.pop('new_project_recovery_error', None)
         st.session_state.pop('new_project_recovery_candidates', None)
         _record_event('draft_resumed')
         _persist_manifest()
@@ -451,6 +462,9 @@ def render(orchestrator=None, project_root=None, actor=None) -> None:
             st.session_state['wizard_step'] = 1
             st.rerun()
         return
+    recovery_error = st.session_state.pop('new_project_recovery_error', None)
+    if recovery_error:
+        st.error('The saved draft could not be recovered. Select the draft again or start a new one.')
     if _offer_recovery():
         return
     step = max(1, min(len(STEPS),
