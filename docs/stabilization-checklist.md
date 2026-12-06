@@ -1,0 +1,18 @@
+# v0.6 stabilization and release gates
+
+Baseline: `9a80a21e4d4a2245e9cdc4118e515dd87f1fb00f`. Preserve the existing local Streamlit UI, orchestrator, semantic Codex lane, deterministic Word/Excel pipeline and the manuscript-revision skill. Do not rewrite or move modules until regression evidence warrants it.
+
+## Required checks before integration
+
+- Run the full synthetic test suite with `python -m pip install -e '.[dev]'` then `python -m pytest`.
+- Check exact comment coverage and hash binding before applying changes or reusing approved responses; test missing, duplicate and modified comments.
+- Verify exact-text decisions, shared-reviewer approval, original manuscript hashes, marked/clean equivalence, highlight policy, workbook consistency, response evidence and release blockers.
+- Exercise wizard upload persistence, browser restart, failed project creation, and mocked semantic runs. No live AI calls or private files in CI.
+- Check complex Word objects and visual rendering manually; do not claim support for unsupported mutations.
+- Keep real project material outside the checkout; inspect tracked files and history independently of `.gitignore`. Synthetic fixtures only.
+- Verify provider transmission approval; local storage does not imply offline inference.
+- Add a small extension contract only after existing functionality passes; no new parallel runtime or UI rewrite.
+
+## Evidence status
+
+Static audit identified missing current-comment identity/coverage checks at the application and response reuse boundaries. Regression tests are included with the fix. Full CI, UI launch and real-project pilot are not certified by this document. Do not merge on the basis of documentation alone.

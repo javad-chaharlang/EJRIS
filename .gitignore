@@ -80,3 +80,16 @@ docker-data/
 
 # Python packaging metadata
 *.egg-info/
+
+# Confidential local research artifacts (never commit)
+agent_runs/
+research_data/
+reviewer_comments/
+embeddings/
+vector_db/
+*.token
+*.docx
+*.xlsx
+*.pdf
+*.tex
+!tests/fixtures/synthetic_*.docx

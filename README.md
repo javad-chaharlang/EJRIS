@@ -21,6 +21,7 @@ An agentic research workflow for revising scholarly manuscripts and preparing co
 
 - Reviewer 1: Yellow
 - Reviewer 2: Bright Green
+- Reviewer 3 and later: deterministic configured palette
 - Shared and general revisions: Violet
 
 ## Planned outputs
@@ -62,4 +63,4 @@ synthetic text and is never part of the normal test suite.
 
 ## Development status
 
-Version 0.4.0 — deterministic workflow plus governed Phase 10 Codex CLI tasks
+Version 0.6.0 — candidate under stabilization. Includes persistent wizard uploads and comment-centric approval before manuscript mutation. Release readiness requires passing regression tests and final pilot checks. See [stabilization checklist](docs/stabilization-checklist.md).

@@ -13,6 +13,7 @@ from phase5_helpers import (
 from scholarly_revision.models.revision_draft import RevisionDraft
 from scholarly_revision.models.project_state import ProjectState
 from scholarly_revision.services.comment_approval_service import (
+    approved_response_map,
     eligible_draft_ids,
     validate_comment_approval_bundle,
 )
@@ -118,3 +119,36 @@ def test_orchestrator_waits_for_all_comment_packages(tmp_path: Path) -> None:
         == 'APPROVE_PACKAGE'
         for row in range(2, response.max_row + 1)
     )
+
+
+@pytest.mark.parametrize('mutation', ['changed', 'missing', 'duplicate'])
+def test_stale_comment_inventory_blocks_application_and_response(
+    tmp_path: Path, mutation: str,
+) -> None:
+    root = setup_approved_project(tmp_path)
+    path = root / 'working' / 'reviewer_comments.json'
+    comments = read_json(path)
+    if mutation == 'changed':
+        comments[0]['original_comment'] += ' Additional request.'
+    elif mutation == 'missing':
+        comments.pop()
+    else:
+        comments.append(dict(comments[0]))
+    write_json(path, comments)
+    expected = 'comment changed|current comment inventory|duplicate reviewer comment'
+    with pytest.raises(ValueError, match=expected):
+        apply_approved_revisions(root, MANUSCRIPT)
+    assert not (root / 'outputs' / 'Revised_Manuscript_Highlighted.docx').exists()
+    with pytest.raises(ValueError, match=expected):
+        approved_response_map(root)
+
+
+def test_incomplete_approval_packet_blocks_application(tmp_path: Path) -> None:
+    root = setup_approved_project(tmp_path)
+    path = root / 'working' / 'comment_approval_packet.json'
+    packet = read_json(path)
+    packet['records'].pop()
+    write_json(path, packet)
+    with pytest.raises(ValueError, match='current comment inventory'):
+        apply_approved_revisions(root, MANUSCRIPT)
+    assert not (root / 'outputs' / 'Revised_Manuscript_Highlighted.docx').exists()

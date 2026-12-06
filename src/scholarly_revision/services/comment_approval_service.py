@@ -61,6 +61,8 @@ def build_comment_approval_template(
     if not validated_comments:
         raise ValueError('comment approval requires at least one reviewer comment')
     comment_map = {item.comment_id: item for item in validated_comments}
+    if len(comment_map) != len(validated_comments):
+        raise ValueError('duplicate reviewer comment IDs are not permitted')
     grouped: dict[str, list[dict[str, Any]]] = defaultdict(list)
     source_hashes: set[str] = set()
     for entry, draft in entries:
@@ -154,6 +156,24 @@ def validate_comment_approval_bundle(payload: dict[str, Any]) -> CommentApproval
         'source_document_hash': payload.get('source_document_hash'),
         'records': records,
     })
+
+
+def validate_comment_inventory(
+    bundle: CommentApprovalBundle,
+    comments: Iterable[ReviewerComment | dict[str, Any]],
+) -> None:
+    '''Reject stale or incomplete approvals against the current exact inventory.'''
+    current: dict[str, str] = {}
+    for item in comments:
+        comment = ReviewerComment.model_validate(item)
+        if comment.comment_id in current:
+            raise ValueError('duplicate reviewer comment IDs are not permitted')
+        current[comment.comment_id] = _sha256_text(comment.original_comment)
+    recorded = {record.comment_id: record.exact_comment_sha256 for record in bundle.records}
+    if current.keys() != recorded.keys():
+        raise ValueError('comment approval packet does not cover the current comment inventory')
+    if any(current[key] != recorded[key] for key in current):
+        raise ValueError('exact reviewer comment changed after researcher approval')
 
 
 def prepare_comment_approval(project_root: str | Path) -> Path:
@@ -323,6 +343,7 @@ def approved_response_map(project_root: str | Path) -> dict[str, str]:
     if not path.is_file():
         return {}
     bundle = validate_comment_approval_bundle(read_json(path))
+    validate_comment_inventory(bundle, read_json(root / 'working' / 'reviewer_comments.json'))
     return {
         record.comment_id: record.approved_response
         for record in bundle.records

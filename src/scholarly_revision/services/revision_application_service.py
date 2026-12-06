@@ -22,6 +22,7 @@ from scholarly_revision.services.comment_approval_service import (
     changed_approved_draft_ids,
     eligible_draft_ids,
     validate_comment_approval_bundle,
+    validate_comment_inventory,
 )
 from scholarly_revision.services.document_version_service import (
     allocate_document_versions,
@@ -126,6 +127,7 @@ def apply_approved_revision_texts(
     comment_bundle = validate_comment_approval_bundle(
         read_json(comment_approval_path)
     )
+    validate_comment_inventory(comment_bundle, comments)
     changed_after_approval = changed_approved_draft_ids(comment_bundle, drafts)
     if changed_after_approval:
         raise ValueError(
