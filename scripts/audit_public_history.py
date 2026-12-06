@@ -45,14 +45,23 @@ def path_issue(path: str, oid: str) -> str | None:
 
 
 def content_issue(data: bytes) -> str | None:
+    # Windows-generated dependency lists may be UTF-16 with a BOM. Decode
+    # strictly, then scan normalized text as well as the raw bytes.
     if any(pattern.search(data) for pattern in SIGNATURES):
         return 'credential-like signature'
-    if b'\x00' in data:
-        return 'unreviewed binary'
     try:
-        data.decode('utf-8-sig')
+        if data.startswith((b'\xff\xfe', b'\xfe\xff')):
+            decoded = data.decode('utf-16')
+        else:
+            if b'\x00' in data:
+                return 'unreviewed binary'
+            decoded = data.decode('utf-8-sig')
     except UnicodeDecodeError:
-        return 'unreviewed non-UTF8 content'
+        return 'unreviewed or invalid text encoding'
+    if any(ord(ch) < 32 and ch not in '\t\r\n\f' for ch in decoded):
+        return 'unreviewed binary or control characters'
+    if any(pattern.search(decoded.encode('utf-8')) for pattern in SIGNATURES):
+        return 'credential-like signature'
     return None
 
 
