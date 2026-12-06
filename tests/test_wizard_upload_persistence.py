@@ -361,3 +361,38 @@ def test_apptest_complete_back_continue_and_project_creation_scenario(
         FIXTURES / 'synthetic_manuscript.docx').read_bytes()
     assert 'new_project_reviewer_upload_record' not in app.session_state
     assert 'new_project_manuscript_upload_record' not in app.session_state
+
+
+def test_recovery_rejects_foreign_upload_and_preserves_unrelated_file(tmp_path: Path) -> None:
+    draft_id, draft, reviewer, _ = _saved_records(tmp_path)
+    foreign = tmp_path / reviewer['safe_name']
+    foreign.write_bytes(Path(reviewer['temporary_path']).read_bytes())
+    forged = dict(reviewer, temporary_path=str(foreign))
+    assert not validate_record(forged, expected_role=REVIEWER_ROLE, draft_directory=draft)['ready']
+    with pytest.raises(ValueError, match='outside its wizard draft'):
+        remove_upload(forged, draft_directory=draft)
+    assert foreign.exists()
+    write_manifest(draft_id=draft_id, draft_directory=draft, form_metadata={}, uploads={REVIEWER_ROLE: forged}, current_step=3)
+    assert find_recoverable_drafts(tmp_path / 'drafts')[0]['uploads'] == {}
+
+
+def test_role_mismatch_and_json_validation(tmp_path: Path) -> None:
+    _, draft, reviewer, _ = _saved_records(tmp_path)
+    payload = Path(reviewer['temporary_path']).read_bytes()
+    with pytest.raises(WizardUploadError, match='role'):
+        persist_upload(payload=payload, original_name='Reviewer.docx', mime_type=DOCX_MIME, role='../foreign', draft_directory=draft)
+    with pytest.raises(WizardUploadError, match='role'):
+        persist_upload(payload=payload, original_name='Manuscript.docx', mime_type=DOCX_MIME, role=MANUSCRIPT_ROLE, draft_directory=draft, existing_record=reviewer)
+    record = persist_upload(payload=b'{"records": []}', original_name='registry.json', mime_type='application/json', role='reference_registry', draft_directory=draft)
+    assert validate_record(record, expected_role='reference_registry', draft_directory=draft)['ready']
+
+
+def test_cleanup_refuses_unrelated_directory(tmp_path: Path) -> None:
+    from scholarly_revision.services.wizard_upload_service import clear_draft
+    unrelated = tmp_path / 'unrelated'
+    unrelated.mkdir()
+    precious = unrelated / 'keep.txt'
+    precious.write_text('synthetic file', encoding='utf-8')
+    with pytest.raises(ValueError, match='without a wizard manifest'):
+        clear_draft(draft_id=unrelated.name, draft_directory=unrelated)
+    assert precious.exists()

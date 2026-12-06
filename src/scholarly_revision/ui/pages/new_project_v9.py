@@ -168,14 +168,10 @@ def _format_size(size: int) -> str:
     return f'{size / (1024 * 1024):.1f} MB'
 
 def _saved_record_ready(spec: UploadSpec, record: Mapping[str, Any]) -> bool:
-    if spec.required:
-        return bool(validate_record(record, expected_role=spec.role)['ready'])
-    try:
-        path = Path(str(record['temporary_path']))
-        return (path.is_file() and path.stat().st_size > 0
-                and sha256_file(path) == record['sha256'])
-    except (KeyError, OSError, TypeError, ValueError):
-        return False
+    return bool(validate_record(
+        record, expected_role=spec.role,
+        draft_directory=st.session_state.get('new_project_draft_directory'),
+    )['ready'])
 
 def _saved_file_card(spec: UploadSpec, record: Mapping[str, Any]) -> None:
     ready = _saved_record_ready(spec, record)
@@ -255,10 +251,12 @@ def _record_path(role: str, *, required: bool = False) -> Path | None:
                        else 'Manuscript DOCX has not been saved.')
             raise WizardUploadError(message)
         return None
-    if required:
-        check = validate_record(record, expected_role=role)
-        if not check['ready']:
-            raise WizardUploadError(str(check['message']))
+    directory = st.session_state.get('new_project_draft_directory')
+    if not directory:
+        raise WizardUploadError('Saved upload has no wizard draft directory.')
+    check = validate_record(record, expected_role=role, draft_directory=directory)
+    if not check['ready']:
+        raise WizardUploadError(str(check['message']))
     return Path(str(record['temporary_path']))
 
 def _request(workspace: Path) -> NewProjectRequest:
@@ -311,6 +309,8 @@ def _clear_successful_draft() -> None:
     draft_id = str(st.session_state.get('new_project_draft_id', ''))
     directory = st.session_state.get('new_project_draft_directory')
     if draft_id and directory:
+        # Ensure the validated upload identities are recorded before scoped cleanup.
+        _persist_manifest()
         clear_draft(draft_id=draft_id, draft_directory=directory)
     keys = {
         'new_project_draft_id', 'new_project_draft_directory',

@@ -83,3 +83,11 @@ def test_manuscript_content_field_is_rejected() -> None:
     data['manuscript_content'] = 'synthetic text that must not be stored'
     with pytest.raises(ValidationError, match='manuscript content'):
         ProjectManifest.model_validate(data)
+
+
+@pytest.mark.parametrize('name', ['../private.docx', '..\\\\private.docx', 'C:private.docx', 'sub/qa.md', 'qa.md:stream', '..', 'qa.md.'])
+def test_unsafe_relative_output_name_is_rejected(name: str) -> None:
+    data = manifest_data()
+    data['output_names']['qa_report'] = name
+    with pytest.raises(ValidationError, match='safe single file names'):
+        ProjectManifest.model_validate(data)

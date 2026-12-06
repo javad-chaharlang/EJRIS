@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import os
-import shutil
 import tempfile
 import zipfile
 from dataclasses import asdict, dataclass
@@ -21,6 +20,15 @@ from scholarly_revision.ui.state import safe_upload_name
 REVIEWER_ROLE = 'reviewer_file'
 MANUSCRIPT_ROLE = 'manuscript_file'
 REQUIRED_ROLES = (REVIEWER_ROLE, MANUSCRIPT_ROLE)
+ROLE_EXTENSIONS = {
+    REVIEWER_ROLE: '.docx', MANUSCRIPT_ROLE: '.docx',
+    'editor_letter': '.docx', 'result_registry': '.json',
+    'reference_registry': '.json', 'response_sample': '.docx',
+    'previous_manuscript': '.docx', 'journal_template': '.docx',
+}
+MAX_UPLOAD_BYTES = 100 * 1024 * 1024
+MAX_DOCX_EXPANDED_BYTES = 512 * 1024 * 1024
+MAX_DOCX_MEMBERS = 10000
 DOCX_MEMBERS = ('[Content_Types].xml', 'word/document.xml')
 MANIFEST_NAME = 'wizard_draft.json'
 DEFAULT_DRAFT_ROOT_NAME = 'scholarly-revision-wizard'
@@ -73,6 +81,26 @@ def default_draft_root() -> Path:
     return (Path(tempfile.gettempdir()) / DEFAULT_DRAFT_ROOT_NAME).resolve()
 
 
+def _checked_uploads(draft_directory: str | Path) -> Path:
+    draft = Path(draft_directory).expanduser().resolve()
+    if _is_within(draft, repository_root()):
+        raise ValueError('wizard upload storage must be outside the Git repository')
+    raw = draft / 'uploads'
+    if raw.is_symlink() or raw.resolve().parent != draft:
+        raise ValueError('unsafe wizard uploads directory')
+    return raw
+
+
+def _scoped_record_path(record: UploadRecord, draft_directory: str | Path) -> Path:
+    uploads = _checked_uploads(draft_directory)
+    path = Path(record.temporary_path).expanduser()
+    if (path.is_symlink() or path.resolve().parent != uploads
+            or path.name != record.safe_name
+            or not path.name.startswith(record.role + '-')):
+        raise ValueError('saved upload is outside its wizard draft or has an invalid identity')
+    return path.resolve()
+
+
 def create_draft_directory(
     *, draft_root: str | Path | None = None, draft_id: str | None = None,
 ) -> tuple[str, Path]:
@@ -82,10 +110,13 @@ def create_draft_directory(
     identifier = draft_id or uuid4().hex
     if not identifier or any(character not in 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_' for character in identifier):
         raise ValueError('wizard draft ID contains unsafe characters')
-    directory = (base / identifier).resolve()
-    if directory.parent != base:
+    raw = base / identifier
+    directory = raw.resolve()
+    if raw.is_symlink() or directory.parent != base:
         raise ValueError('wizard draft directory escaped its storage root')
-    (directory / 'uploads').mkdir(parents=True, exist_ok=True)
+    base.mkdir(parents=True, exist_ok=True, mode=0o700)
+    directory.mkdir(exist_ok=True, mode=0o700)
+    _checked_uploads(directory).mkdir(exist_ok=True, mode=0o700)
     return identifier, directory
 
 
@@ -94,7 +125,11 @@ def validate_docx_bytes(payload: bytes) -> tuple[bool, str]:
         raise WizardUploadError('Return to Step 3 and upload a non-empty valid DOCX file.')
     try:
         with zipfile.ZipFile(BytesIO(payload)) as archive:
+            members = archive.infolist()
             names = set(archive.namelist())
+            if (len(members) > MAX_DOCX_MEMBERS or len(names) != len(members)
+                    or sum(member.file_size for member in members) > MAX_DOCX_EXPANDED_BYTES):
+                raise WizardUploadError('DOCX archive exceeds safe limits or contains duplicate entries.')
             missing = [name for name in DOCX_MEMBERS if name not in names]
             if missing:
                 raise WizardUploadError(
@@ -108,7 +143,7 @@ def validate_docx_bytes(payload: bytes) -> tuple[bool, str]:
             corrupt = archive.testzip()
             if corrupt is not None:
                 raise WizardUploadError('The selected DOCX contains a damaged ZIP entry.')
-    except (zipfile.BadZipFile, OSError) as exc:
+    except (zipfile.BadZipFile, OSError, RuntimeError, NotImplementedError) as exc:
         raise WizardUploadError('The selected file is not a structurally valid DOCX.') from exc
     return True, 'DOCX structure is valid.'
 
@@ -116,6 +151,8 @@ def validate_docx_bytes(payload: bytes) -> tuple[bool, str]:
 def _validate_payload(payload: bytes, extension: str) -> tuple[bool, str]:
     if not payload:
         raise WizardUploadError('The selected file is empty. Select a non-empty file.')
+    if len(payload) > MAX_UPLOAD_BYTES:
+        raise WizardUploadError('The selected file exceeds the upload size limit.')
     if extension == '.docx':
         return validate_docx_bytes(payload)
     if extension == '.json':
@@ -162,24 +199,26 @@ def persist_upload(
 
     safe_original = safe_upload_name(original_name)
     extension = Path(safe_original).suffix.lower()
+    if ROLE_EXTENSIONS.get(role) != extension:
+        raise WizardUploadError('Unsupported file type or upload role.')
     valid_docx, message = _validate_payload(payload, extension)
     digest = sha256(payload).hexdigest()
+    uploads = _checked_uploads(draft_directory)
     if existing_record is not None:
         existing = UploadRecord.from_dict(existing_record)
-        existing_path = Path(existing.temporary_path)
+        if existing.role != role:
+            raise WizardUploadError('Saved upload role does not match the requested role.')
+        existing_path = _scoped_record_path(existing, draft_directory)
         if (existing.sha256 == digest and existing_path.is_file()
                 and _sha256_path(existing_path) == digest):
             return existing.to_dict()
 
-    draft = Path(draft_directory).expanduser().resolve()
-    uploads = (draft / 'uploads').resolve()
-    if uploads.parent != draft:
-        raise ValueError('unsafe wizard uploads directory')
-    uploads.mkdir(parents=True, exist_ok=True)
+    uploads.mkdir(parents=True, exist_ok=True, mode=0o700)
     stem = Path(safe_original).stem[:80].strip(' ._-') or 'upload'
     immutable_name = f'{role}-{stem}-{digest[:12]}{extension}'
-    target = (uploads / immutable_name).resolve()
-    if target.parent != uploads:
+    raw_target = uploads / immutable_name
+    target = raw_target.resolve()
+    if raw_target.is_symlink() or target.parent != uploads:
         raise ValueError('uploaded filename escaped the wizard directory')
     if not target.exists() or _sha256_path(target) != digest:
         _atomic_write(target, payload)
@@ -203,6 +242,7 @@ def persist_upload(
 
 def validate_record(
     record_value: Mapping[str, Any] | None, *, expected_role: str,
+    draft_directory: str | Path | None = None,
 ) -> dict[str, Any]:
     result = {
         'role': expected_role,
@@ -241,12 +281,23 @@ def validate_record(
     if record.role != expected_role:
         result['message'] = f'The saved upload has the wrong role ({record.role}).'
         return result
-    path = Path(record.temporary_path)
+    try:
+        path = (Path(record.temporary_path) if draft_directory is None
+                else _scoped_record_path(record, draft_directory))
+        if (record.extension != ROLE_EXTENSIONS.get(expected_role)
+                or path.suffix.lower() != record.extension or path.is_symlink()):
+            raise ValueError('invalid saved upload type')
+    except (ValueError, OSError, TypeError):
+        result['message'] = 'The saved upload is outside its draft or has an invalid type.'
+        return result
     if not path.is_file():
         result['message'] = 'The temporary upload is missing; please select the file again.'
         return result
     result['temporary_file_exists'] = True
     try:
+        if path.stat().st_size > MAX_UPLOAD_BYTES:
+            result['message'] = 'The saved upload exceeds the size limit.'
+            return result
         payload = path.read_bytes()
         result['readable'] = True
     except OSError:
@@ -258,14 +309,15 @@ def validate_record(
         return result
     result['hash_matches'] = True
     try:
-        valid_docx, _ = validate_docx_bytes(payload)
+        valid_docx, _ = _validate_payload(payload, record.extension)
     except WizardUploadError as exc:
         result['message'] = str(exc)
         return result
     result['valid_docx'] = valid_docx
     result['non_empty'] = bool(payload)
     result['ready'] = all((
-        result['non_empty'], result['valid_docx'], result['temporary_file_exists'],
+        result['non_empty'], (result['valid_docx'] or record.extension == '.json'),
+        result['temporary_file_exists'],
         result['hash_matches'], result['readable'],
     ))
     result['message'] = 'Ready.' if result['ready'] else 'Return to Step 3 and upload a non-empty valid DOCX file.'
@@ -278,11 +330,7 @@ def remove_upload(
     if not record_value:
         return
     record = UploadRecord.from_dict(record_value)
-    draft = Path(draft_directory).expanduser().resolve()
-    uploads = (draft / 'uploads').resolve()
-    path = Path(record.temporary_path).expanduser().resolve()
-    if path.parent != uploads:
-        raise ValueError('refusing to remove an upload outside this wizard draft')
+    path = _scoped_record_path(record, draft_directory)
     path.unlink(missing_ok=True)
 
 
@@ -301,7 +349,12 @@ def write_manifest(
     events: list[dict[str, Any]] | None = None,
 ) -> Path:
     directory = Path(draft_directory).expanduser().resolve()
+    _checked_uploads(directory)
+    if directory.name != draft_id:
+        raise ValueError('wizard draft manifest location is invalid')
     manifest_path = directory / MANIFEST_NAME
+    if manifest_path.is_symlink():
+        raise ValueError('unsafe wizard draft manifest')
     prior_created = created_at
     if manifest_path.is_file() and prior_created is None:
         try:
@@ -326,7 +379,11 @@ def write_manifest(
 
 
 def load_manifest(path: str | Path) -> dict[str, Any]:
-    manifest_path = Path(path).expanduser().resolve()
+    raw_path = Path(path).expanduser()
+    if raw_path.is_symlink() or raw_path.parent.is_symlink():
+        raise ValueError('unsafe wizard draft manifest')
+    manifest_path = raw_path.resolve()
+    _checked_uploads(manifest_path.parent)
     payload = json.loads(manifest_path.read_text(encoding='utf-8'))
     if not isinstance(payload, dict) or not payload.get('draft_id'):
         raise ValueError('wizard draft manifest is invalid')
@@ -359,11 +416,9 @@ def find_recoverable_drafts(
             continue
         ready_uploads = {
             role: record for role, record in uploads.items()
-            if isinstance(record, dict)
-            and (
-                role not in REQUIRED_ROLES
-                or validate_record(record, expected_role=role)['ready']
-            )
+            if role in ROLE_EXTENSIONS and isinstance(record, dict)
+            and validate_record(record, expected_role=role,
+                                draft_directory=manifest_path.parent)['ready']
         }
         manifest['uploads'] = ready_uploads
         candidates.append(manifest)
@@ -396,4 +451,19 @@ def clear_draft(*, draft_id: str, draft_directory: str | Path) -> None:
     if _is_within(directory, repository_root()):
         raise ValueError('refusing to clear a wizard draft inside the repository')
     if directory.is_dir():
-        shutil.rmtree(directory)
+        _checked_uploads(directory)
+        manifest_path = directory / MANIFEST_NAME
+        if not manifest_path.is_file():
+            raise ValueError('refusing to clear a directory without a wizard manifest')
+        load_manifest(manifest_path)
+        # Never recursively delete an arbitrary directory based on a caller-supplied ID.
+        # Remove only recorded, scoped files, then empty known draft directories.
+        manifest = load_manifest(manifest_path)
+        uploads = _checked_uploads(directory)
+        for record in manifest.get('uploads', {}).values():
+            remove_upload(record, draft_directory=directory)
+        if uploads.is_dir() and not any(uploads.iterdir()):
+            uploads.rmdir()
+        if set(directory.iterdir()) == {manifest_path}:
+            manifest_path.unlink()
+            directory.rmdir()

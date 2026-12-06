@@ -1,0 +1,94 @@
+"""Exercise the actual multipage browser rerun, not an AppTest substitute."""
+from __future__ import annotations
+
+import re
+import socket
+import subprocess
+import sys
+import time
+from pathlib import Path
+from urllib.request import urlopen
+
+import pytest
+from playwright.sync_api import expect, sync_playwright
+
+from scholarly_revision.services.orchestrator_service import NewProjectRequest, OrchestratorService
+
+ROOT = Path(__file__).resolve().parents[1]
+FIXTURES = ROOT / 'tests' / 'fixtures'
+
+
+@pytest.fixture
+def studio(tmp_path):
+    workspace = tmp_path / 'private-workspace'
+    OrchestratorService(workspace).create_project(NewProjectRequest(
+        workspace_root=workspace, project_name='Synthetic UI', manuscript_id='SYN-UI',
+        manuscript_title='Anonymous synthetic manuscript', journal='Synthetic Journal',
+        revision_round=1, reviewer_count=2, manuscript_language='English',
+        response_language='English', citation_style='numeric', result_status='DRAFT',
+        reviewer_file=FIXTURES / 'synthetic_reviewer_comments.docx',
+        manuscript_file=FIXTURES / 'synthetic_manuscript.docx'), actor='Synthetic Author')
+    with socket.socket() as sock:
+        sock.bind(('127.0.0.1', 0))
+        port = sock.getsockname()[1]
+    url = f'http://127.0.0.1:{port}'
+    log_path = tmp_path / 'studio.log'
+    with log_path.open('w', encoding='utf-8') as log:
+        proc = subprocess.Popen([sys.executable, '-m', 'streamlit', 'run',
+            str(ROOT / 'src/scholarly_revision/ui/studio_app.py'),
+            '--server.address', '127.0.0.1', '--server.port', str(port),
+            '--server.headless', 'true', '--browser.gatherUsageStats', 'false'],
+            cwd=ROOT, stdout=log, stderr=subprocess.STDOUT)
+        try:
+            for _ in range(120):
+                if proc.poll() is not None:
+                    pytest.fail(log_path.read_text(encoding='utf-8'))
+                try:
+                    with urlopen(url + '/_stcore/health', timeout=1) as response:
+                        if response.status == 200:
+                            break
+                except OSError:
+                    time.sleep(0.25)
+            else:
+                pytest.fail('Streamlit startup failed: ' + log_path.read_text(encoding='utf-8'))
+            yield url, workspace
+        finally:
+            proc.terminate()
+            try:
+                proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+
+
+def test_browser_workspace_language_and_restart(studio):
+    url, workspace = studio
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(headless=True)
+        try:
+            for _ in range(2):
+                context = browser.new_context()
+                page = context.new_page()
+                page.goto(url)
+                sidebar = page.get_by_test_id('stSidebar')
+                field = sidebar.get_by_role('textbox', name='Workspace root')
+                expect(field).to_be_visible(timeout=30000)
+                field.fill(str(workspace))
+                field.press('Enter')
+                expect(sidebar.get_by_role('combobox')).to_be_visible(timeout=30000)
+                expect(page.get_by_text('Anonymous synthetic manuscript', exact=True).first).to_be_visible(timeout=30000)
+                expect(page.get_by_text('SYN-UI', exact=False).first).to_be_visible()
+                expect(page.get_by_role('button', name=re.compile('Resume')).first).to_be_visible()
+                expect(sidebar.get_by_text('Project context', exact=False).first).to_be_visible()
+                sidebar.get_by_text('فارسی', exact=True).click()
+                expect(page.get_by_text('استودیوی بازنگری علمی', exact=False).first).to_be_visible(timeout=30000)
+                expect(page.get_by_text('Anonymous synthetic manuscript', exact=True).first).to_be_visible()
+                expect(page.get_by_test_id('stException')).to_have_count(0)
+                sidebar.get_by_text('English', exact=True).click()
+                expect(sidebar.get_by_text('Scholarly Revision Studio', exact=False).first).to_be_visible(timeout=30000)
+                field.fill('')
+                field.press('Enter')
+                expect(page.get_by_role('button', name=re.compile('Create New Project')).first).to_be_visible(timeout=30000)
+                context.close()
+        finally:
+            browser.close()

@@ -33,3 +33,17 @@ jobs:
         run: python -m compileall -q src scripts tests
       - name: Run synthetic regression tests
         run: python -m pytest -ra
+
+  browser-regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      STREAMLIT_BROWSER_GATHER_USAGE_STATS: 'false'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -e '.[dev]' playwright
+      - run: python -m playwright install --with-deps chromium
+      - run: python -m pytest -ra browser_tests

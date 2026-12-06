@@ -136,6 +136,10 @@ class OutputNames(BaseModel):
             raise ValueError('output file names must not contain null bytes')
         if PureWindowsPath(value).is_absolute() or PurePosixPath(value).is_absolute():
             raise ValueError('output file names must not contain absolute paths')
+        windows = PureWindowsPath(value)
+        if (windows.drive or '/' in value or '\\' in value or ':' in value
+                or value in {'.', '..'} or value.rstrip(' .') != value):
+            raise ValueError('output file names must be safe single file names')
         return value
 
 
