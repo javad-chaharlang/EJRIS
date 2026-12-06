@@ -12,9 +12,9 @@ Evidence recorded 2026-12-06. Results below belong to exact revisions, not all s
 | 7426062 | Scope uploads, validate paths and archive limits, add actual browser regression | Both Python versions: 241/241 passed; browser failed workspace selection. [Run](https://github.com/javad-chaharlang/scholarly-manuscript-revision-agent/actions/runs/47643433189) |
 | a226b12 | Preserve replaced projects; registry and exact document mutation guards | Both Python versions: 246/246 passed; browser still failed. [Run](https://github.com/javad-chaharlang/scholarly-manuscript-revision-agent/actions/runs/47643633534) |
 | 4dbec76 | Resolve navigation before shared widgets, persist project selection | Browser: 1 passed (workspace/language/new browser session); Python regression failed on a nonserializable local formatter. [Run](https://github.com/javad-chaharlang/scholarly-manuscript-revision-agent/actions/runs/47643764246) |
-| This commit | Replace local formatter with top-level serializable function and primitive label map | Pending verification for new commit. |
+| 48a1344 | Replace local formatter with top-level serializable function and primitive label map | Python 3.11: 246 passed; Python 3.12: 246 passed; real Chromium: 1 passed. [Run](https://github.com/javad-chaharlang/scholarly-manuscript-revision-agent/actions/runs/47643964909) |
 
-M0 remains open until both Python jobs and the browser job pass for the same head, confidentiality/history review is complete, and workspace recovery has been validated. Do not merge while the evidence is incomplete.
+The three CI jobs passed on the same head `48a13442e4b618a3cd53045e965cb2a025c8ed19`. The public development snapshot is available at [this immutable source tree](https://github.com/javad-chaharlang/scholarly-manuscript-revision-agent/tree/48a13442e4b618a3cd53045e965cb2a025c8ed19). M0 remains open: confidentiality/history audit and full recovery/acceptance evidence are not yet complete. The changed-file inventory contains source, tests, schemas and documentation; no new binary research artifacts were identified. This is not a content/history confidentiality certification. Do not merge while the evidence is incomplete. No production or final MVP release is claimed.
 
 ## Remaining architecture gates
 
