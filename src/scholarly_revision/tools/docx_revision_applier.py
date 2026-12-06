@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+import tempfile
 from copy import deepcopy
 from dataclasses import dataclass
 from pathlib import Path
@@ -12,6 +14,7 @@ from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from docx.table import Table
 from docx.text.paragraph import Paragraph
+from lxml import etree
 
 from scholarly_revision.models.enums import RevisionOperation
 from scholarly_revision.models.revision_draft import RevisionDraft
@@ -142,6 +145,20 @@ def _validate_conflicts(drafts: list[RevisionDraft]) -> None:
                 )
 
 
+def mixed_run_formatting(paragraph: Paragraph) -> bool:
+    '''Conservative guard: do not flatten differing run properties into one style.'''
+    signatures = set()
+    for run in paragraph.runs:
+        if not run.text:
+            continue
+        properties = run._r.rPr
+        signature = (etree.tostring(properties, method='c14n', exclusive=True)
+                     if properties is not None and (len(properties) or properties.attrib)
+                     else b'')
+        signatures.add(signature)
+    return len(signatures) > 1
+
+
 def _replace_paragraph_text(
     paragraph: Paragraph,
     text: str,
@@ -150,10 +167,11 @@ def _replace_paragraph_text(
 ) -> None:
     runs = list(paragraph.runs)
     if runs:
-        primary = runs[0]
+        primary = next((run for run in runs if run.text), runs[0])
         primary.text = text
-        for run in runs[1:]:
-            run._r.getparent().remove(run._r)
+        for run in runs:
+            if run._r is not primary._r:
+                run._r.getparent().remove(run._r)
     else:
         primary = paragraph.add_run(text)
     apply_revision_highlight(primary, draft.highlight, change_id=change_id)
@@ -244,6 +262,12 @@ def apply_docx_revisions(
         if draft.original_text_hash != sha256_text(element.text):
             raise RevisionApplicationError(f'stale target hash: {draft.draft_id}')
         reasons = complex_content_reasons(paragraph)
+        if draft.operation in {
+            RevisionOperation.REPLACE_PARAGRAPH, RevisionOperation.REPLACE_HEADING,
+            RevisionOperation.REPLACE_TABLE_CELL, RevisionOperation.REPLACE_FIGURE_CAPTION,
+            RevisionOperation.REPLACE_TABLE_CAPTION,
+        } and mixed_run_formatting(paragraph):
+            reasons.append('mixed run formatting')
         if reasons:
             raise RevisionApplicationError(
                 f'{draft.draft_id} requires manual handling: ' + ', '.join(reasons)
@@ -334,5 +358,15 @@ def apply_docx_revisions(
         ))
 
     destination.parent.mkdir(parents=True, exist_ok=True)
-    document.save(destination)
+    fd, filename = tempfile.mkstemp(suffix='.docx', dir=destination.parent)
+    os.close(fd)
+    temporary = Path(filename)
+    try:
+        document.save(temporary)
+        Document(temporary)  # Ensure the staged document can be reopened before publication.
+        if sha256_file(source) != expected_source_hash:
+            raise RevisionApplicationError('source document changed during application')
+        os.link(temporary, destination)  # Atomic, no overwrite of a concurrent output.
+    finally:
+        temporary.unlink(missing_ok=True)
     return tuple(mutations)

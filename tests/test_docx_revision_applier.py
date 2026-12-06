@@ -119,3 +119,41 @@ def test_existing_output_cannot_be_overwritten(tmp_path: Path) -> None:
     with pytest.raises(RevisionApplicationError, match='already exists'):
         apply_docx_revisions(MANUSCRIPT, dest, [approved_draft()], expected_source_hash=sha256_file(MANUSCRIPT))
     assert dest.read_bytes() == b'preserve this synthetic output'
+
+
+def test_mixed_formatting_requires_manual_handling_before_mutation(tmp_path: Path) -> None:
+    source = tmp_path / 'mixed.docx'
+    document = Document()
+    paragraph = document.add_paragraph('Synthetic plain ')
+    paragraph.add_run('bold text.').bold = True
+    document.save(source)
+    original = sha256_file(source)
+    text = paragraph.text
+    draft = approved_draft().model_copy(update={
+        'source_document_hash': original, 'target_element_ids': ['PAR-0001'],
+        'original_text_snapshot': text, 'original_text_hash': sha256_text(text),
+    })
+    output = tmp_path / 'revised.docx'
+    with pytest.raises(RevisionApplicationError, match='mixed run formatting'):
+        apply_docx_revisions(source, output, [draft], expected_source_hash=original)
+    assert not output.exists()
+    assert sha256_file(source) == original
+
+
+def test_uniform_multi_run_formatting_is_preserved(tmp_path: Path) -> None:
+    source = tmp_path / 'uniform.docx'
+    document = Document()
+    p = document.add_paragraph()
+    p.add_run('Synthetic ').italic = True
+    p.add_run('text.').italic = True
+    document.save(source)
+    original = sha256_file(source)
+    draft = approved_draft().model_copy(update={
+        'source_document_hash': original, 'target_element_ids': ['PAR-0001'],
+        'original_text_snapshot': p.text, 'original_text_hash': sha256_text(p.text),
+    })
+    output = tmp_path / 'revised.docx'
+    apply_docx_revisions(source, output, [draft], expected_source_hash=original)
+    result = Document(output).paragraphs[0]
+    assert result.text == draft.approved_text
+    assert result.runs[0].italic is True

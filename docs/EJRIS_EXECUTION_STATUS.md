@@ -40,4 +40,8 @@ The existing repository was renamed to [EJRIS](https://github.com/javad-chaharla
 
 ## W07 document integrity increment
 
-Clean-copy generation preserves original OPC members and validates exact permitted marking changes, restores recorded author highlight colors, refuses overwriting existing copies, and blocks QA for unauthorized package differences. Version UI exposes recorded package verification separately from text checks. New CI pending; compatibility of legacy independently resaved copies and visual rendering require review.
+Clean-copy generation preserves original OPC members and validates exact permitted marking changes, restores recorded author highlight colors, refuses overwriting existing copies, and blocks QA for unauthorized package differences. Version UI exposes recorded package verification separately from text checks. [CI at b30858c](https://github.com/javad-chaharlang/EJRIS/actions/runs/47700612804): 260 passed on both Python versions, 1 Chromium test passed, public-history hygiene 35 commits / 516 path-object pairs / zero findings. Compatibility of legacy independently resaved copies and visual rendering require review.
+
+## W05–W10 governed drafting and QA increment
+
+Lock prepared action identity, target, operation, highlight and manual-handling policy at draft import; reject imported approval/application state. Refuse mixed-format paragraph replacement, publish staged/reopened DOCX without overwrite, and expose recorded QA findings and current manuscript hash status in the UI. Added synthetic negative/positive regressions. CI pending. The manual path for complex objects, full evidence validation and actual QA interaction/visual acceptance remain open.

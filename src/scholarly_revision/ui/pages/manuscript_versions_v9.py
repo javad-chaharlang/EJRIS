@@ -24,6 +24,7 @@ def render(orchestrator, project_root, actor) -> None:
                 orchestrator.import_revision_drafts(root, save_uploaded_file(upload, temp), actor=actor)
             st.success('Drafts imported for text approval.'); st.rerun()
         except Exception as exc: st.error(redact_exception(exc))
+    st.caption('Automatic replacement supports uniform run formatting. Mixed styles, equations, fields and other complex targets require manual handling; no flattening is permitted.')
     confirmed = st.checkbox('Create new immutable copies; never overwrite the source.', key='apply_confirm')
     if st.button('Apply and verify approved revisions', type='primary', icon=':material/publish:',
                  disabled=not (allowed['apply_revisions'] and confirmed)):
