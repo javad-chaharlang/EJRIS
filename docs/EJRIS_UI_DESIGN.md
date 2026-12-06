@@ -1,0 +1,28 @@
+# EJRIS Studio — UI/UX baseline
+
+Architecture: [EJRIS Architecture V1.0](EJRIS_ARCHITECTURE_V1.md), L1/L2. Status: initial implementation and acceptance plan; not a visual certification.
+
+## Design direction
+
+Retain the native Streamlit application, navy/indigo/cyan tokens, light and dark themes, readable neutral surfaces, consistent spacing, and reviewer-specific document highlights. Use explicit labels and identifiers independent of color. No external fonts or trackers. Desktop-first for document-intensive tasks, responsive controls for narrow windows.
+
+## Workspace design and acceptance
+
+| Workspace | Target experience | Evidence required |
+| --- | --- | --- |
+| Overview | Actual project status, next eligible action, compact metrics and workflow map | No invented counts, clear empty state, desktop and narrow screen |
+| Projects / intake | Five-step persistent upload wizard, validation and recovery | Upload replacement, restart, invalid input and workspace isolation |
+| Revision | Reviewer inventory, exact comment, original text, proposed edits, evidence, response, scoped decisions | Shared actions, stale approval, rejection, missing evidence and exact IDs |
+| QA and release | Findings, severity, evidence, document preview and explicit approval | Blockers prevent release; verify all artifacts and versions |
+| Knowledge | Project evidence, authorized memory and retrieval only when available | No cross-project exposure; actual capabilities only |
+| Settings / agent monitor | Provider availability, permitted context, run status, local storage and language | Explicit external consent; truthful error and cancellation states |
+
+The architecture's six logical workspaces are a target organization; existing routes remain available during migration. Do not expose a placeholder as an operational feature.
+
+## First increment
+
+Brand the existing Studio as EJRIS, localize privacy and missing chrome labels, move inactive shortcuts behind an expander, limit repeated context on task pages, split the metric row and label workflow position as distinct from verified completion. Preserve existing approval gates. Capture actual English/Persian synthetic screenshots in browser CI. Desktop and narrow viewport, dark theme and detailed comment-package interaction tests remain required.
+
+## Definition of done for UI changes
+
+Verify relevant backend and frontend behavior on the same commit, including negative paths. Inspect screenshots at representative widths and both themes; verify keyboard use, RTL, scroll and text readability. Record exact test evidence and visual limitations before integrating. Do not mark visual QA complete merely because browser automation passed.

@@ -17,11 +17,11 @@ from scholarly_revision.ui.state import redact_exception
 def _privacy_badges() -> None:
     with st.container(horizontal=True):
         st.badge(
-            'Local storage',
+            t('local_confidential', st.session_state),
             icon=':material/save:', color='green',
         )
         st.badge(
-            'AI transmission requires approval',
+            t('ai_transmission_approval', st.session_state),
             icon=':material/privacy_tip:', color='orange',
         )
 
@@ -48,7 +48,7 @@ def render_sidebar_brand() -> None:
             on_change=_sync_language,
         )
         st.session_state['ui_language'] = LANGUAGES.get(selected or current_name, 'en')
-        brand.markdown(f"## :material/science: {t('product', st.session_state)}")
+        brand.markdown(f"## :material/science: EJRIS\n{t('product', st.session_state)}")
 
 
 def render_sidebar_project_context(
@@ -71,7 +71,7 @@ def render_sidebar_project_context(
             state_label,
             color='red' if record.state.value == 'BLOCKED' else 'blue',
         )
-        completion = t('completion', st.session_state)
+        completion = t('workflow_position', st.session_state)
         st.progress(progress, text=f'{completion} | {progress}%')
         next_label = t('next_action', st.session_state)
         next_value = data.get('next_recommended_action', record.next_required_action)
@@ -124,7 +124,7 @@ def render_welcome_context(page_handles: Mapping[str, Any]) -> None:
     with st.container(border=True, key='srs_welcome_hero'):
         _privacy_badges()
         product = t('product', st.session_state)
-        st.markdown(f'# {product}')
+        st.markdown(f'# EJRIS · {product}')
         st.markdown(t('value_proposition', st.session_state))
         st.caption(t('welcome_hint', st.session_state))
         actions = (
@@ -219,13 +219,20 @@ def render_workflow_stepper(
 
 def render_application_shell(
     selected: Any | None, orchestrator: Any | None,
-    page_handles: Mapping[str, Any],
+    page_handles: Mapping[str, Any], *, overview: bool = True,
 ) -> None:
     if selected is None or orchestrator is None:
-        render_welcome_context(page_handles)
-        render_workflow_stepper(None, page_handles)
+        if overview:
+            render_welcome_context(page_handles)
+            render_workflow_stepper(None, page_handles)
         return
     project_root = str(selected.project_root)
     record = ProjectStateService(project_root).load()
-    render_project_context(project_root, orchestrator)
-    render_workflow_stepper(record, page_handles)
+    if overview:
+        render_project_context(project_root, orchestrator)
+        render_workflow_stepper(record, page_handles)
+    else:
+        # Preserve the workflow map without consuming the editing workspace.
+        with st.expander(t('project_workflow_details', st.session_state), expanded=False):
+            render_project_context(project_root, orchestrator)
+            render_workflow_stepper(record, page_handles)

@@ -58,6 +58,7 @@ def test_state_navigation_and_stepper_disable_future_pages() -> None:
     assert next(i for i in steps if i['label'] == 'Comment Review')['state'] == 'active'
     assert next(i for i in steps if i['label'] == 'Release')['enabled'] is False
     assert state_progress(ProjectState.RELEASED) == 100
+    assert state_progress(ProjectState.READY_FOR_RELEASE) < 100
 
 
 def test_all_workflow_steps_visible_and_warning_supported() -> None:
@@ -113,6 +114,7 @@ def test_design_tokens_reviewer_policy_and_localization() -> None:
     assert (COLORS.reviewer_1, COLORS.reviewer_2, COLORS.shared) == ('#FFFF00', '#00FF00', '#EE82EE')
     assert TRANSLATIONS['en']['dashboard'] == 'Dashboard'
     assert TRANSLATIONS['fa']['dashboard'] == 'داشبورد'
+    assert set(TRANSLATIONS['en']) == set(TRANSLATIONS['fa'])
     assert is_rtl({'ui_language': 'fa'}) and not is_rtl({'ui_language': 'en'})
 
 def test_telemetry_theme_and_no_external_http_calls() -> None:

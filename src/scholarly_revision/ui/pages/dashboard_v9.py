@@ -36,19 +36,24 @@ ACTION_ICONS = {
 def _quick_actions(record: Any | None, page_handles: Mapping[str, Any], *, selected: bool) -> None:
     st.subheader(t('quick_actions', st.session_state), anchor=False)
     st.caption(t('valid_actions_hint', st.session_state))
-    with st.container(horizontal=True, key='srs_action_row'):
-        for item in quick_action_states(record, project_selected=selected):
+    actions = quick_action_states(record, project_selected=selected)
+    def render_actions(items):
+        for item in items:
             label_key = str(item['label_key'])
             page = page_handles.get(str(item['page']))
             enabled = bool(item['enabled']) and page is not None
             if st.button(
                 t(label_key, st.session_state),
                 icon=ACTION_ICONS[label_key],
-                type='primary' if label_key == 'new_project_action' else 'secondary',
+                type='primary' if label_key == ('resume_project' if selected else 'new_project_action') else 'secondary',
                 disabled=not enabled,
                 key=f'quick_{label_key}',
             ):
                 st.switch_page(page)
+    with st.container(horizontal=True, key='srs_action_row'):
+        render_actions([item for item in actions if item['enabled']])
+    with st.expander(t('more_actions', st.session_state), expanded=False):
+        render_actions([item for item in actions if not item['enabled']])
 
 
 def _recent_projects(orchestrator: Any | None) -> None:
@@ -81,7 +86,7 @@ def _recent_projects(orchestrator: Any | None) -> None:
                     color='green' if readiness == 'READY' else 'orange',
                 )
                 progress = int(row['progress'])
-                completion_label = t('completion', st.session_state)
+                completion_label = t('workflow_position', st.session_state)
                 st.progress(
                     progress,
                     text=f'{completion_label} | {progress}%',
@@ -151,6 +156,7 @@ def _system_readiness(orchestrator: Any | None, actor: str) -> None:
             t('local_only', st.session_state),
             icon=':material/computer:', color='green',
         )
+        st.caption(t('ai_mode_note', st.session_state))
         st.badge(
             t('telemetry_off', st.session_state),
             icon=':material/shield:', color='green',
@@ -205,9 +211,11 @@ def render(
         (t('verified_comments', st.session_state), data['verified_comments'], None),
         (t('pending_actions', st.session_state), data['pending_actions'], None),
         (t('evidence_dependent', st.session_state), data['evidence_dependent'], None),
+    ])
+    kpis([
         (t('open_qa_blockers', st.session_state), data['qa_blockers'], None),
         (t('verified_responses', st.session_state), data['verified_responses'], None),
-        (t('release_readiness', st.session_state), data['release_readiness'], None),
+        (t('release_readiness', st.session_state), status_label(data['release_readiness'], st.session_state), None),
     ])
     next_recommended = data['next_recommended_action']
     next_action_label = t('next_action', st.session_state)

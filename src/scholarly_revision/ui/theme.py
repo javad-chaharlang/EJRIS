@@ -29,6 +29,12 @@ _BASE_CSS = '''
 .st-key-srs_success { border-inline-start: 5px solid #059669; }
 .st-key-srs_info { border-inline-start: 5px solid #2563EB; }
 .st-key-srs_exact_comment textarea { font-family: ui-serif, Georgia, serif; }
+[data-testid='stMetric'] { min-width: 0; }
+[data-testid='stMetricLabel'] { white-space: normal; }
+[data-testid='stMetricValue'] { font-variant-numeric: tabular-nums; }
+.st-key-srs_welcome_hero h1 { letter-spacing: -.025em; font-weight: 650; }
+.st-key-srs_action_row button { min-width: 8rem; }
+[data-testid='stExpander'] summary:focus-visible { outline: 2px solid #2563EB; outline-offset: 2px; }
 @media (max-width: 900px) {
   .stMainBlockContainer { padding-inline: 1rem; padding-top: .75rem; }
   .st-key-srs_product_bar, .st-key-srs_context_bar,
@@ -41,9 +47,9 @@ _BASE_CSS = '''
 
 _RTL_CSS = '''
 <style>
-.stApp .main { direction: rtl; }
-.stApp .main input, .stApp .main textarea, .stApp .main [data-testid="stDataFrame"] { direction: ltr; text-align: left; }
-.stApp .main .stMarkdown, .stApp .main label, .stApp .main button { text-align: right; }
+[data-testid='stMain'] { direction: rtl; }
+[data-testid='stMain'] input, [data-testid='stMain'] textarea, [data-testid='stMain'] [data-testid="stDataFrame"] { direction: ltr; text-align: left; }
+[data-testid='stMain'] .stMarkdown, [data-testid='stMain'] label, [data-testid='stMain'] button { text-align: right; }
 </style>
 '''
 
@@ -52,8 +58,8 @@ _RTL_ENHANCEMENT_CSS = '''
 [data-testid='stSidebar'], [data-testid='stNavigation'] { direction: rtl; }
 [data-testid='stSidebar'] .stMarkdown,
 [data-testid='stSidebar'] label { text-align: right; }
-.stApp .main input, .stApp .main textarea,
-.stApp .main [data-testid='stDataFrame'] {
+[data-testid='stMain'] input, [data-testid='stMain'] textarea,
+[data-testid='stMain'] [data-testid='stDataFrame'] {
   direction: inherit; unicode-bidi: plaintext; text-align: start;
 }
 .stApp code { direction: ltr; unicode-bidi: isolate; }

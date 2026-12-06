@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+import os
 import socket
 import subprocess
 import sys
@@ -81,10 +82,16 @@ def test_browser_workspace_language_and_restart(studio):
                 expect(page.get_by_text('SYN-UI', exact=False).first).to_be_visible()
                 expect(page.get_by_role('button', name=re.compile('Resume')).first).to_be_visible()
                 expect(sidebar.get_by_text('Project context', exact=False).first).to_be_visible()
+                if os.environ.get('EJRIS_UI_SCREENSHOTS'):
+                    folder = Path(os.environ['EJRIS_UI_SCREENSHOTS'])
+                    folder.mkdir(parents=True, exist_ok=True)
+                    page.screenshot(path=str(folder / 'dashboard-en.png'), full_page=True, animations='disabled')
                 sidebar.get_by_role('radio', name='فارسی').click()
                 expect(page.get_by_text('استودیوی بازنگری علمی', exact=False).first).to_be_visible(timeout=30000)
                 expect(page.get_by_text('Anonymous synthetic manuscript', exact=True).first).to_be_visible()
                 expect(page.get_by_test_id('stException')).to_have_count(0)
+                if os.environ.get('EJRIS_UI_SCREENSHOTS'):
+                    page.screenshot(path=str(folder / 'dashboard-fa.png'), full_page=True, animations='disabled')
                 sidebar.get_by_role('radio', name='English').click()
                 expect(sidebar.get_by_text('Scholarly Revision Studio', exact=False).first).to_be_visible(timeout=30000)
                 field.fill('')

@@ -124,7 +124,7 @@ def _render_context(service: Any, selected: Any, error: str | None) -> None:
 
 def main() -> None:
     st.set_page_config(
-        page_title='Scholarly Revision Studio',
+        page_title='EJRIS | Scholarly Revision Studio',
         page_icon=':material/science:',
         layout='wide',
         initial_sidebar_state='expanded',
@@ -171,7 +171,8 @@ def main() -> None:
         active_page=current.title,
         application_version=APPLICATION_VERSION,
     )
-    render_application_shell(selected, orchestrator, handles)
+    render_application_shell(selected, orchestrator, handles,
+                             overview=current == handles.get('dashboard'))
     current.run()
 
 
