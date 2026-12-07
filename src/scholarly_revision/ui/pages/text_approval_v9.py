@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 from hashlib import sha256
+from html import escape
 
 import streamlit as st
 
@@ -31,9 +32,16 @@ def review_widget_scope(root: Path, record: dict) -> str:
     return f'{project}_{review_record_fingerprint(record)}'
 
 
+def selectable_drafts(changes: list[dict]) -> list[str]:
+    return [item['draft_id'] for item in changes
+            if item.get('text_approval_state') == 'APPROVED'
+            and not item.get('manual_handling_required')
+            and item.get('support', {}).get('verified') is True]
+
+
 def render(orchestrator, project_root, actor) -> None:
     page_header(
-        'Text Approval',
+        'Revision Studio · Text Approval',
         'Researcher gate for exact text, response, and linked changes.',
         icon=':material/approval:',
     )
@@ -78,7 +86,7 @@ def render(orchestrator, project_root, actor) -> None:
         element_ids=draft.get('target_element_ids', []),
         context_policy=ContextPolicy.SECTION_CONTEXT,
     )
-    c1, c2, c3 = st.columns(3)
+    c1, c2, c3 = st.columns([1, 2, 2])
     with c1:
         with st.container(border=True, height='stretch'):
             st.subheader('1. Comment and action', anchor=False)
@@ -169,7 +177,6 @@ def render(orchestrator, project_root, actor) -> None:
 def _render_comment_package_approval(
     orchestrator, root: Path, actor: str, entries: list[dict]
 ) -> None:
-    st.divider()
     st.subheader('Researcher approval by reviewer comment', anchor=False)
     st.caption(
         'Each decision covers the exact reviewer comment, the proposed response, '
@@ -212,6 +219,11 @@ def _render_comment_package_approval(
         text=f'Comment-package decisions: {completed}/{len(records)}',
     )
     locked = packet_path.is_file()
+    pending = len(records) - completed
+    linked = sum(len(item.get('related_draft_ids', [])) for item in records)
+    st.html('<div class="ejris-kpi-grid">' + ''.join(
+        f'<div class="ejris-kpi {tone}"><div><div class="ejris-kpi-label">{label}</div><div class="ejris-kpi-value">{value}</div></div></div>'
+        for label, value, tone in [('Comments', len(records), 'indigo'), ('Recorded decisions', completed, 'teal'), ('Awaiting decision', pending, 'amber'), ('Comment–draft links', linked, 'blue')]) + '</div>')
     if locked:
         st.info('Approval packet recorded. Review saved decisions below; current '
                 'application eligibility remains subject to backend validation.')
@@ -220,13 +232,14 @@ def _render_comment_package_approval(
         return
 
     project_key = sha256(str(root.resolve()).encode('utf-8')).hexdigest()[:16]
-    st.dataframe([
-        {'Comment ID': item['comment_id'],
-         'Decision': item.get('decision') or 'Pending',
-         'Linked drafts': len(item.get('related_draft_ids', [])),
-         'Authorized drafts': len(item.get('approved_draft_ids', []))}
-        for item in records
-    ], hide_index=True)
+    with st.expander('Comment decision inventory', expanded=False):
+        st.dataframe([
+            {'Comment ID': item['comment_id'],
+             'Decision': item.get('decision') or 'Pending',
+             'Linked drafts': len(item.get('related_draft_ids', [])),
+             'Authorized drafts': len(item.get('approved_draft_ids', []))}
+            for item in records
+        ], hide_index=True)
     comment_id = st.selectbox(
         'Reviewer/editor comment',
         [item['comment_id'] for item in records],
@@ -235,6 +248,7 @@ def _render_comment_package_approval(
     record = next(item for item in records if item['comment_id'] == comment_id)
     scope = review_widget_scope(root, record)
     review_hash = review_record_fingerprint(record)
+    st.html('<div class="ejris-review-heading"><strong>' + escape(comment_id) + '</strong><span>' + escape(str(record.get('decision') or 'Pending')) + '</span></div>')
     st.caption(f"Saved package decision: {record.get('decision') or 'Pending'}")
     proposed_changes = record.get('proposed_changes', [])
     if not locked and allowed['record_comment_approval']:
@@ -275,10 +289,10 @@ def _render_comment_package_approval(
     with right:
         with st.container(border=True):
             st.markdown('**Current proposed response**')
-            st.text(record.get('proposed_response') or 'No response has been drafted yet.')
+            st.text_area('Proposed response preview', value=record.get('proposed_response') or 'No response has been drafted yet.', disabled=True, height=180, key=f'response_preview_{scope}', label_visibility='collapsed')
             if record.get('approved_response') is not None:
                 st.markdown('**Recorded approved response**')
-                st.text(record['approved_response'])
+                st.text_area('Approved response preview', value=record['approved_response'], disabled=True, height=180, key=f'approved_preview_{scope}', label_visibility='collapsed')
 
     st.markdown('**All linked manuscript changes**')
     if proposed_changes:
@@ -333,14 +347,7 @@ def _render_comment_package_approval(
         st.caption('Recorded authorized drafts: ' + (', '.join(record.get('approved_draft_ids', [])) or 'None'))
         return
 
-    eligible_defaults = [
-        item['draft_id']
-        for item in proposed_changes
-        if item.get('text_approval_state') == 'APPROVED'
-        and not item.get('manual_handling_required')
-        and item.get('support', {}).get('verified') is True
-    ]
-    related_ids = eligible_defaults
+    related_ids = selectable_drafts(proposed_changes)
     decision_options = [item.value for item in CommentApprovalDecision]
     with st.form(f'comment_package_decision_{scope}', border=True):
         proposed_response = st.text_area(
@@ -363,10 +370,10 @@ def _render_comment_package_approval(
             related_ids,
             default=[
                 item
-                for item in record.get('approved_draft_ids', eligible_defaults)
+                for item in record.get('approved_draft_ids', [])
                 if item in related_ids
             ],
-            help='Only exact-text-approved, non-manual drafts are selectable. Shared drafts require all linked approvals.',
+            help='Select each authorized change explicitly. Only exact-text-approved, non-manual drafts with verified linked support are selectable. Shared drafts require all linked approvals.',
             key=f'package_drafts_{scope}',
         )
         modified_response = st.text_area(

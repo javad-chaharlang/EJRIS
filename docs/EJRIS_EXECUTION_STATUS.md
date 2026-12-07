@@ -56,4 +56,8 @@ Bind response import and verification to current manuscript and project-source h
 
 ## Modern Studio and product showcase
 
-[CI at ffa61b4](https://github.com/javad-chaharlang/EJRIS/actions/runs/47786011218): 275 passed on each Python version, one Chromium test passed, 43 commits / 553 path-object pairs / zero history findings. The approved public design image is not yet present in main; this does not block software development. Next increment: modern five-stage wizard, scoped validation and actual synthetic browser upload test; new CI pending.
+[CI at ffa61b4](https://github.com/javad-chaharlang/EJRIS/actions/runs/47786011218): 275 passed on each Python version, one Chromium test passed, 43 commits / 553 path-object pairs / zero history findings. The approved public design image is not yet present in main; this does not block software development. Next increment: modern five-stage wizard, scoped validation and actual synthetic browser upload test; [CI at 7b84240](https://github.com/javad-chaharlang/EJRIS/actions/runs/47790659537): 276 passed on both Python versions, two Chromium tests passed, 44 commits / 560 path-object pairs / zero findings.
+
+## Revision Studio increment
+
+Actual comment-package metrics, wrapped response preview and explicit linked-draft selection; synthetic browser test for the approval workspace. New CI pending. Complete interaction coverage, RTL and visual acceptance remain open.

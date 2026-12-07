@@ -156,3 +156,44 @@ def test_browser_modern_wizard_required_inputs(studio):
             expect(page.get_by_test_id('stException')).to_have_count(0)
         finally:
             browser.close()
+
+
+def test_browser_revision_studio_review_snapshot(studio, tmp_path):
+    from scholarly_revision.models.project_state import ProjectState
+    from scholarly_revision.services.project_state_service import ProjectStateService
+    sys.path.insert(0, str(ROOT / 'tests'))
+    try:
+        from phase5_helpers import make_phase5_project, complete_and_import_drafts, decide_all_drafts
+    finally:
+        sys.path.pop(0)
+    root = make_phase5_project(tmp_path / 'revision-case')
+    complete_and_import_drafts(root)
+    decide_all_drafts(root)
+    states = ProjectStateService(root)
+    states.initialize(root.name, actor='anonymous-author')
+    for target in (ProjectState.INTAKE_PENDING, ProjectState.GAP_ANALYSIS_PENDING,
+                   ProjectState.PLAN_APPROVAL, ProjectState.REVISION_DRAFTING, ProjectState.TEXT_APPROVAL):
+        states.transition(target, action='synthetic-setup', actor='anonymous-author')
+    service = OrchestratorService(root.parent)
+    service.registry.register(root, ProjectState.TEXT_APPROVAL, project_id=root.name)
+    service.prepare_comment_approval(root, actor='anonymous-author')
+    url, _ = studio
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(headless=True)
+        try:
+            page = browser.new_page(viewport={'width': 1440, 'height': 1000})
+            page.goto(url)
+            field = page.get_by_test_id('stSidebar').get_by_role('textbox', name='Workspace root')
+            field.fill(str(root.parent), timeout=30000)
+            field.press('Tab')
+            page.get_by_role('button', name='Resume Current Project', exact=True).click(timeout=30000)
+            expect(page.locator('.ejris-review-heading')).to_be_visible(timeout=30000)
+            expect(page.get_by_role('button', name='Record atomic comment-package decision')).to_be_visible()
+            expect(page.get_by_role('checkbox', name='I reviewed the exact comment, response, and every linked change shown above.')).not_to_be_checked()
+            expect(page.get_by_test_id('stException')).to_have_count(0)
+            if os.environ.get('EJRIS_UI_SCREENSHOTS'):
+                folder = Path(os.environ['EJRIS_UI_SCREENSHOTS'])
+                folder.mkdir(parents=True, exist_ok=True)
+                page.screenshot(path=str(folder / 'revision-studio.png'), full_page=True, animations='disabled')
+        finally:
+            browser.close()

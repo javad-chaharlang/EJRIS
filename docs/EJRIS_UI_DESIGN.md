@@ -38,3 +38,7 @@ The approved dashboard concept is a visual direction, not a source of project da
 ## Modern project intake — fourth increment
 
 Apply the modern EJRIS hero and five-stage responsive rail to the project wizard, with a two-column identity and required upload layout. Previous stage styling indicates navigation position, not validation certification. Continue is disabled until required fields and scoped uploads are valid; final creation requires a nonempty workspace and valid metadata/optional inputs. Explicit privacy confirmation remains mandatory. New EN/FA chrome labels; full field/error translation remains open. Synthetic browser coverage exercises actual wizard navigation and upload gating; CI and visual acceptance pending.
+
+## Fifth increment — Revision Studio
+
+Add actual comment-package metrics, compact selected-comment heading, collapsible decision inventory, readable wrapped response previews, and explicit selection of authorized drafts. The recorded decision is not a fresh authorization. Preserve native forms and backend snapshot validation. Add synthetic real-browser entry into the approval workspace. CI and manual visual review pending.

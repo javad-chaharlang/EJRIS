@@ -201,3 +201,13 @@ def test_review_widget_scope_is_project_and_snapshot_specific(tmp_path: Path) ->
     assert first != review_widget_scope(tmp_path / 'project-b', record)
     assert first != review_widget_scope(tmp_path / 'project-a', dict(record, proposed_response='Changed'))
     assert first == review_widget_scope(tmp_path / 'project-a', record)
+
+
+def test_revision_studio_selection_excludes_unverified_and_manual_drafts():
+    from scholarly_revision.ui.pages.text_approval_v9 import selectable_drafts
+    base = {'text_approval_state': 'APPROVED', 'manual_handling_required': False,
+            'support': {'verified': True}}
+    assert selectable_drafts([dict(base, draft_id='A'),
+                              dict(base, draft_id='B', manual_handling_required=True),
+                              dict(base, draft_id='C', support={'verified': False}),
+                              dict(base, draft_id='D', text_approval_state='PENDING')]) == ['A']

@@ -65,6 +65,9 @@ _BASE_CSS = '''
 .ejris-art-paper { position: absolute; inset-inline-end: 7%; bottom: 8px; width: 48%; height: 113px; transform: rotate(9deg); border: 1px solid #c7d2fe; background: #f8fafc; border-radius: 8px; box-shadow: 0 6px 18px #0f172a22; padding: 18px 10px; }
 .ejris-art-paper i { display: block; height: 3px; margin-bottom: 10px; background: #c7d2fe; border-radius: 4px; }
 .ejris-art-paper b { position: absolute; inset-inline-end: 8px; bottom: 9px; color: white; background: #0d9488; border-radius: 50%; width: 25px; height: 25px; text-align:center; }
+.ejris-review-heading { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:14px 18px; border:1px solid #818cf866; border-radius:14px; background:linear-gradient(110deg,#4f46e512,#0d94880b); }
+.ejris-review-heading strong { font-size:1.15rem; }
+.ejris-review-heading span { font-size:.85rem; font-weight:600; overflow-wrap:anywhere; }
 .ejris-kpi-grid { display:grid; grid-template-columns: repeat(auto-fit,minmax(154px,1fr)); gap: 12px; }
 .ejris-kpi { display:flex; align-items:flex-start; gap: .65rem; min-height: 100px; padding: 16px 13px;
   border:1px solid rgba(100,116,139,.23); border-radius:15px; box-shadow:0 3px 12px rgba(15,23,42,.045); background: rgba(79,70,229,.055); }
