@@ -67,3 +67,46 @@ def test_linked_support_is_bound_to_package(tmp_path: Path, status: str):
     write_json(source, [dict(evidence(), title='Changed synthetic evidence')])
     with pytest.raises(ValueError, match='support changed'):
         validate_approved_support(root, bundle, [draft])
+
+
+@pytest.mark.parametrize('mutation', ['changed', 'missing', 'outside'])
+def test_declared_evidence_source_changes_invalidate_approval(tmp_path, mutation):
+    from scholarly_revision.services.linked_support_service import support_inventory
+    root = make_phase5_project(tmp_path, action_count=1)
+    complete_and_import_drafts(root)
+    decide_all_drafts(root)
+    path = root / 'working' / 'revision_drafts.json'
+    payload = read_json(path)
+    payload['drafts'][0]['draft']['evidence_ids'] = ['E-SYNTHETIC']
+    write_json(path, payload)
+    draft = RevisionDraft.model_validate(payload['drafts'][0]['draft'])
+    source = root / 'input' / 'synthetic-evidence.txt'
+    source.write_text('anonymous synthetic evidence', encoding='utf-8')
+    record = dict(evidence(), source_path='input/synthetic-evidence.txt')
+    registry = root / 'working' / 'evidence_records.json'
+    write_json(registry, [record])
+    snapshot = linked_support_snapshot(root, draft)
+    assert snapshot['verified']
+    assert snapshot['records'][0]['source_status'] == 'PRESENT'
+    assert len(snapshot['records'][0]['source_sha256']) == 64
+    assert support_inventory(root)[0]['verified']
+    prepare_comment_approval(root)
+    bundle = None
+    for item in read_json(root / 'working' / 'comment_approval_working.json')['records']:
+        _, bundle = record_comment_approval_decision(root, comment_id=item['comment_id'],
+            proposed_response='Synthetic.', decision='APPROVE_PACKAGE', decision_maker='synthetic-author',
+            approved_draft_ids=[draft.draft_id] if item['comment_id']=='R1-C01' else [])
+    assert bundle is not None
+    validate_approved_support(root, bundle, [draft])
+    if mutation == 'changed':
+        source.write_text('changed anonymous evidence', encoding='utf-8')
+    elif mutation == 'missing':
+        source.unlink()
+        assert not support_inventory(root)[0]['verified']
+    else:
+        outside = tmp_path / 'outside.txt'
+        outside.write_text('outside project synthetic test', encoding='utf-8')
+        write_json(registry, [dict(record, source_path=str(outside))])
+        assert support_inventory(root)[0]['source_status'] == 'OUTSIDE_PROJECT'
+    with pytest.raises(ValueError, match='support changed'):
+        validate_approved_support(root, bundle, [draft])

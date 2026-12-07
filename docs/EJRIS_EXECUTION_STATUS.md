@@ -60,4 +60,8 @@ Bind response import and verification to current manuscript and project-source h
 
 ## Revision Studio increment
 
-Actual comment-package metrics, wrapped response preview and explicit linked-draft selection; synthetic browser test for the approval workspace. New CI pending. Complete interaction coverage, RTL and visual acceptance remain open.
+Actual comment-package metrics, wrapped response preview and explicit linked-draft selection; synthetic browser test for the approval workspace. [CI at df5fb18](https://github.com/javad-chaharlang/EJRIS/actions/runs/47819361545): 277 passed on each Python version, three Chromium tests passed, 45 commits / 566 path-object pairs / zero findings. Complete interaction coverage, RTL and visual acceptance remain open.
+
+## Public showcase and L6 source integrity
+
+The exact approved concept image is now present in main and development, pinned by its Git object identity. [CI at 4dd6a9d](https://github.com/javad-chaharlang/EJRIS/actions/runs/47821314930): 277 tests passed on each Python version, three Chromium tests passed, 47 commits / 568 path-object pairs / zero findings. Next increment binds declared local evidence source bytes to approval snapshots, exposes a read-only support inventory and suppresses stale QA dashboard metrics. Legacy metadata-only support does not certify a source file. Full claim-level evidence, registry consistency across response workflows, localization and visual acceptance remain open. New CI pending.

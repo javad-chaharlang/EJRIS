@@ -15,6 +15,7 @@ from scholarly_revision.ui.project_data import project_snapshot, recent_project_
 from scholarly_revision.ui.layout_shell import render_workflow_stepper
 from scholarly_revision.services.response_verification_service import response_report_current
 from scholarly_revision.ui.project_data import json_or
+from scholarly_revision.ui.pages.scientific_qa_v9 import manuscript_report_current
 from scholarly_revision.ui.state import set_active_project
 
 
@@ -45,7 +46,7 @@ def _overview_metrics(data: dict | None, root: Path | None = None) -> None:
     response_ok = False
     if data is not None and root is not None:
         response_ok = response_report_current(root, json_or(root / 'audit' / 'response_verification_report.json', {}))
-    qa_present = root is not None and (root / 'audit' / 'scientific_qa_report.json').is_file()
+    qa_present = root is not None and manuscript_report_current(root, json_or(root / 'audit' / 'scientific_qa_report.json', {}))
     rows = [
         ('total_comments', data['total_comments'] if data is not None else missing, 'comments', 'indigo'),
         ('verified_responses', data['verified_responses'] if data is not None and response_ok else missing, 'verified', 'teal'),
