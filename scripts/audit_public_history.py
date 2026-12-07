@@ -12,6 +12,10 @@ SYNTHETIC_FIXTURES = {
     'tests/fixtures/synthetic_reviewer_comments.docx': 'a66863a631c13d5754c2a51bca09eadb3b1e81b4',
     'tests/fixtures/synthetic_scientific_audit_manuscript.docx': 'a8ec0508085d75aa1c504347dfe0e32ef12e584f',
 }
+# Explicitly approved illustrative UI concept; exact uploaded bytes only.
+PUBLIC_DESIGN_ASSETS = {
+    'docs/ejris-studio-preview.webp': '11800ec5fed1044d6d6c69b5e541f6bc79751620',
+}
 PRIVATE_DIRS = {
     'workspace', 'workspaces', 'projects', 'private_data', 'manuscripts',
     'reviewer_files', 'experimental_results', 'author_information',
@@ -31,6 +35,8 @@ SIGNATURES = (
 
 
 def path_issue(path: str, oid: str) -> str | None:
+    if path in PUBLIC_DESIGN_ASSETS:
+        return None if PUBLIC_DESIGN_ASSETS[path] == oid else 'changed public design asset'
     if path in SYNTHETIC_FIXTURES:
         return None if SYNTHETIC_FIXTURES[path] == oid else 'changed synthetic fixture'
     parts = PurePosixPath(path).parts
@@ -93,7 +99,7 @@ def scan() -> tuple[int, int, list[str]]:
             if issue:
                 findings.append(f'{issue}: commit={commit[:12]} object={oid} path_hash={path_hash}')
                 continue
-            if path in SYNTHETIC_FIXTURES or oid in seen_blobs:
+            if path in SYNTHETIC_FIXTURES or path in PUBLIC_DESIGN_ASSETS or oid in seen_blobs:
                 continue
             seen_blobs.add(oid)
             issue = content_issue(git('cat-file', 'blob', oid))
