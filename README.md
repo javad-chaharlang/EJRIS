@@ -16,6 +16,9 @@ Local-first, skill-based research intelligence for rigorous scholarly workflows.
 
 <div align="center">
   <img src="docs/assets/ejris-studio-preview.webp" alt="EJRIS Scholarly Revision Studio — approved dashboard concept" width="100%">
+</div>
+
+<div align="center">
   <sub>Approved interface design concept using illustrative project data; not a screenshot of the running application.</sub>
 </div>
 
