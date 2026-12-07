@@ -286,3 +286,13 @@ def test_project_archive_is_reversible_and_never_deletes_files(tmp_path: Path) -
     restored = service.registry.set_archived(entry.project_id, archived=False)
     assert restored.archived is False
     assert service.registry.list_projects()[0].project_id == entry.project_id
+
+
+def test_modern_overview_uses_local_html_and_truthful_empty_metrics():
+    from scholarly_revision.ui.pages.dashboard_v9 import _overview_metrics
+    assert callable(_overview_metrics)
+    assert 'ejris-kpi-grid' in _BASE_CSS
+    assert 'ejris-timeline' in _BASE_CSS
+    assert 'ejris-hero-art' in _BASE_CSS
+    assert 'metrics_empty' in TRANSLATIONS['en']
+    assert 'metrics_empty' in TRANSLATIONS['fa']

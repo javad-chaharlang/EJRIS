@@ -13,6 +13,13 @@ LANGUAGES = {'English': 'en', 'فارسی': 'fa'}
 TRANSLATIONS: dict[str, dict[str, str]] = {
     'en': {
         'product': 'Scholarly Revision Studio', 'dashboard': 'Dashboard',
+        'privacy_panel': 'Privacy & local storage',
+        'source_grounded': 'Source-grounded',
+        'governed_workflow': 'Governed research workflow',
+        'workflow_navigation': 'Open available workflow stages',
+        'metrics_scope': 'Recorded project counts and readiness; unavailable or unverified measures are shown as —.',
+        'metrics_empty': 'Select or create a project to see its real metrics.',
+        'analysis_details': 'Project analytics and distributions',
         'projects': 'Projects', 'new_project': 'New Project',
         'input_files': 'Input Files', 'reviewer_comments': 'Reviewer Comments',
         'gap_analysis': 'Gap Analysis', 'revision_plan': 'Revision Plan',
@@ -105,6 +112,13 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
     },
     'fa': {
         'product': 'استودیوی بازنگری علمی', 'dashboard': 'داشبورد',
+        'privacy_panel': 'محرمانگی و ذخیره محلی',
+        'source_grounded': 'مبتنی بر منابع',
+        'governed_workflow': 'گردش کار پژوهشی کنترل‌شده',
+        'workflow_navigation': 'باز کردن مراحل مجاز گردش کار',
+        'metrics_scope': 'آمار ثبت‌شده پروژه؛ مقادیر ناموجود یا تأییدنشده با — نمایش داده می‌شوند.',
+        'metrics_empty': 'برای مشاهده آمار واقعی، پروژه‌ای انتخاب یا ایجاد کنید.',
+        'analysis_details': 'تحلیل‌ها و توزیع آماری پروژه',
         'projects': 'پروژه‌ها', 'new_project': 'پروژه جدید',
         'input_files': 'فایل‌های ورودی', 'reviewer_comments': 'نظرات داوران',
         'gap_analysis': 'تحلیل شکاف', 'revision_plan': 'برنامه بازنگری',
