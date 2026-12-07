@@ -12,17 +12,16 @@ Local-first, skill-based research intelligence for rigorous scholarly workflows.
 
 </div>
 
-## A professional AI research workspace
-
-EJRIS combines AI-assisted reasoning, controlled document processing, scientific evidence and explicit researcher decisions in a unified local research environment. Its first specialist application is **Scholarly Revision Studio**, designed to help researchers revise journal manuscripts and respond systematically to editors and reviewers.
-
 ## Scholarly Revision Studio
 
 <div align="center">
-<img src="docs/ejris-studio-preview.webp" alt="Approved EJRIS Studio design concept (illustrative data; image upload pending)" width="100%">
-
-<sub>Approved interface design concept. The displayed project counts and readiness indicators are illustrative, not measured research results or a screenshot of the running application.</sub>
+  <img src="docs/assets/ejris-studio-preview.webp" alt="EJRIS Scholarly Revision Studio — approved dashboard concept" width="100%">
+  <sub>Approved interface design concept using illustrative project data; not a screenshot of the running application.</sub>
 </div>
+
+## A professional AI research workspace
+
+EJRIS combines AI-assisted reasoning, controlled document processing, scientific evidence and explicit researcher decisions in a unified local research environment. Its first specialist application is **Scholarly Revision Studio**, designed to help researchers revise journal manuscripts and respond systematically to editors and reviewers.
 
 ## Core capabilities
 
@@ -73,7 +72,7 @@ Open the local URL printed by the launcher. Select a private workspace outside t
 
 **Active development · v0.6.0 candidate · Architecture V1.0**
 
-The modern Studio is under incremental implementation. The default branch retains the v0.4.0 implementation; newer functionality is in the [development pull request](https://github.com/javad-chaharlang/EJRIS/pull/1). The [verified functional checkpoint](https://github.com/javad-chaharlang/EJRIS/actions/runs/47771935891) passed 274 tests on each of Python 3.11 and 3.12, one Chromium browser regression and the implemented public-history hygiene scan. The [modern overview CI](https://github.com/javad-chaharlang/EJRIS/actions/runs/47776804613) also passed. This is not a certified production release, and detailed UI visual acceptance and end-to-end release validation remain open.
+The modern Studio is under incremental implementation. The default branch retains the v0.4.0 implementation; newer functionality is in the [development pull request](https://github.com/javad-chaharlang/EJRIS/pull/1). The [verified functional checkpoint](https://github.com/javad-chaharlang/EJRIS/actions/runs/47771935891) passed 274 tests on each of Python 3.11 and 3.12, one Chromium browser regression and the implemented public-history hygiene scan. The [modern overview CI](https://github.com/javad-chaharlang/EJRIS/actions/runs/47776804613) passed 275 tests on each Python version, one Chromium browser regression and the public-history hygiene scan with zero findings. This is not a certified production release, and detailed UI visual acceptance and end-to-end release validation remain open.
 
 ## Documentation
 
