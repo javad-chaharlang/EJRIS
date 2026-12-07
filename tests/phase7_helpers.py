@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from collections.abc import Callable
 
 from docx import Document
 
@@ -43,7 +44,7 @@ def approved_manual_visual_qa_payload(root: Path) -> dict:
     }
 
 
-def make_ready_phase7_project(tmp_path: Path) -> Path:
+def make_ready_phase7_project(tmp_path: Path, *, before_response: Callable[[Path], None] | None = None) -> Path:
     root = tmp_path / 'anonymous-phase7-project'
     for name in ('working', 'outputs', 'audit', 'config', 'rendered', 'input'):
         (root / name).mkdir(parents=True, exist_ok=True)
@@ -128,6 +129,8 @@ def make_ready_phase7_project(tmp_path: Path) -> Path:
             'non-scientific anonymous workflow fixture.'
         ),
     }]})
+    if before_response is not None:
+        before_response(root)
     generated = generate_response_letter(root, draft)
     verification = verify_response_letter(root, generated.response_letter_path)
     assert verification.passed
