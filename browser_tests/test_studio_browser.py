@@ -34,12 +34,15 @@ def studio(tmp_path):
         port = sock.getsockname()[1]
     url = f'http://127.0.0.1:{port}'
     log_path = tmp_path / 'studio.log'
+    wizard_temp = tmp_path / 'wizard-temp'
+    wizard_temp.mkdir()
+    env = {**os.environ, 'TMPDIR': str(wizard_temp), 'TEMP': str(wizard_temp), 'TMP': str(wizard_temp)}
     with log_path.open('w', encoding='utf-8') as log:
         proc = subprocess.Popen([sys.executable, '-m', 'streamlit', 'run',
             str(ROOT / 'src/scholarly_revision/ui/studio_app.py'),
             '--server.address', '127.0.0.1', '--server.port', str(port),
             '--server.headless', 'true', '--browser.gatherUsageStats', 'false'],
-            cwd=ROOT, stdout=log, stderr=subprocess.STDOUT)
+            cwd=ROOT, env=env, stdout=log, stderr=subprocess.STDOUT)
         try:
             for _ in range(120):
                 if proc.poll() is not None:
@@ -107,5 +110,49 @@ def test_browser_workspace_language_and_restart(studio):
                 field.press('Tab')
                 expect(page.get_by_role('button', name=re.compile('Create New Project')).first).to_be_visible(timeout=30000)
                 context.close()
+        finally:
+            browser.close()
+
+
+def test_browser_modern_wizard_required_inputs(studio):
+    url, _ = studio
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(headless=True)
+        try:
+            page = browser.new_page(viewport={'width': 1440, 'height': 1000})
+            page.goto(url)
+            page.get_by_role('button', name='Create New Project', exact=True).click(timeout=30000)
+            expect(page.locator('.ejris-wizard-stage')).to_have_count(5)
+            expect(page.get_by_role('button', name='Continue', exact=True)).to_be_disabled()
+            for label, value in [('Project name', 'Synthetic wizard'),
+                                 ('Manuscript ID', 'SYN-WIZ'),
+                                 ('Manuscript title', 'Anonymous manuscript'),
+                                 ('Journal', 'Synthetic journal')]:
+                field = page.get_by_role('textbox', name=label, exact=True)
+                field.fill(value)
+                field.press('Tab')
+            next_button = page.get_by_role('button', name='Continue', exact=True)
+            expect(next_button).to_be_enabled(timeout=30000)
+            if os.environ.get('EJRIS_UI_SCREENSHOTS'):
+                folder = Path(os.environ['EJRIS_UI_SCREENSHOTS'])
+                folder.mkdir(parents=True, exist_ok=True)
+                page.screenshot(path=str(folder / 'wizard-identity.png'), full_page=True)
+            next_button.click()
+            expect(page.locator('.ejris-wizard-stage[aria-current="step"]')).to_contain_text('Languages and standards')
+            expect(next_button).to_be_enabled()
+            next_button.click()
+            expect(page.locator('.ejris-wizard-stage[aria-current="step"]')).to_contain_text('Required inputs')
+            expect(next_button).to_be_disabled()
+            expect(page.locator('input[type=file]')).to_have_count(2)
+            page.locator('input[type=file]').nth(0).set_input_files(str(FIXTURES / 'synthetic_reviewer_comments.docx'))
+            expect(page.get_by_text('Filename: synthetic_reviewer_comments.docx', exact=True)).to_be_visible(timeout=30000)
+            expect(next_button).to_be_disabled()
+            page.locator('input[type=file]').nth(1).set_input_files(str(FIXTURES / 'synthetic_manuscript.docx'))
+            expect(next_button).to_be_enabled(timeout=30000)
+            if os.environ.get('EJRIS_UI_SCREENSHOTS'):
+                page.screenshot(path=str(folder / 'wizard-inputs.png'), full_page=True)
+            next_button.click()
+            expect(page.locator('.ejris-wizard-stage[aria-current="step"]')).to_contain_text('Optional inputs')
+            expect(page.get_by_test_id('stException')).to_have_count(0)
         finally:
             browser.close()

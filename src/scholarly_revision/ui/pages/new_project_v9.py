@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
+from html import escape
 from typing import Any, Mapping
 
 import streamlit as st
@@ -16,6 +17,7 @@ from scholarly_revision.services.wizard_upload_service import (
 )
 from scholarly_revision.ui.components.studio import banner, page_header
 from scholarly_revision.ui.state import set_active_project
+from scholarly_revision.ui.i18n import t
 
 STEPS = ('Project identity', 'Languages and standards', 'Required inputs',
          'Optional inputs', 'Validation and confirmation')
@@ -103,12 +105,45 @@ def _navigate(target_step: int) -> None:
     _record_event('navigate')
     _persist_manifest()
 
+def _step_readiness(step: int, state: Mapping[str, Any]) -> bool:
+    if step == 1:
+        return all(str(state.get(key) or '').strip() for key in (
+            'wiz_project_name', 'wiz_manuscript_id', 'wiz_title', 'wiz_journal'))
+    if step == 2:
+        return bool(str(state.get('wiz_citation_style') or '').strip())
+    if step in {3, 4}:
+        directory = state.get('new_project_draft_directory')
+        for spec in UPLOAD_SPECS:
+            if spec.required != (step == 3):
+                continue
+            record = state.get(spec.record_key)
+            if not spec.required and record is None:
+                continue
+            if not directory or not validate_record(
+                record, expected_role=spec.role, draft_directory=directory
+            )['ready']:
+                return False
+    return True
+
+
+def _wizard_rail(step: int) -> None:
+    keys = ('wizard_identity', 'wizard_standards', 'wizard_required',
+            'wizard_optional', 'wizard_review')
+    items = []
+    for number, key in enumerate(keys, 1):
+        tone = 'active' if number == step else 'visited' if number < step else 'pending'
+        current = ' aria-current="step"' if number == step else ''
+        label = escape(t(key, st.session_state))
+        items.append(f'<li class="ejris-wizard-stage {tone}"{current}><span>{number:02d}</span><b>{label}</b></li>')
+    st.html('<ol class="ejris-wizard-rail">' + ''.join(items) + '</ol>')
+
+
 def _nav(step: int) -> None:
     with st.container(horizontal=True, horizontal_alignment='right'):
-        st.button('Back', icon=':material/arrow_back:', disabled=step == 1,
+        st.button(t('wizard_back', st.session_state), icon=':material/arrow_back:', disabled=step == 1,
                   key=f'wizard_back_{step}', on_click=_navigate, args=(step - 1,))
-        st.button('Continue', type='primary', icon=':material/arrow_forward:',
-                  disabled=step == len(STEPS), key=f'wizard_next_{step}',
+        st.button(t('wizard_continue', st.session_state), type='primary', icon=':material/arrow_forward:',
+                  disabled=step == len(STEPS) or not _step_readiness(step, st.session_state), key=f'wizard_next_{step}',
                   on_click=_navigate, args=(step + 1,))
 
 def _handle_upload(spec: UploadSpec) -> None:
@@ -167,9 +202,9 @@ def _format_size(size: int) -> str:
     return f'{size / (1024 * 1024):.1f} MB'
 
 def _saved_record_ready(spec: UploadSpec, record: Mapping[str, Any]) -> bool:
-    return bool(validate_record(
-        record, expected_role=spec.role,
-        draft_directory=st.session_state.get('new_project_draft_directory'),
+    directory = st.session_state.get('new_project_draft_directory')
+    return bool(directory and validate_record(
+        record, expected_role=spec.role, draft_directory=directory,
     )['ready'])
 
 def _saved_file_card(spec: UploadSpec, record: Mapping[str, Any]) -> None:
@@ -397,10 +432,11 @@ def _render_confirmation(actor: str | None) -> None:
     st.session_state['wiz_workspace'] = workspace_text
     rows, uploads_ready = _required_validation()
     st.dataframe(rows, hide_index=True)
+    directory = st.session_state.get('new_project_draft_directory')
     for role in (REVIEWER_ROLE, MANUSCRIPT_ROLE):
         check = validate_record(
-            st.session_state.get(SPEC_BY_ROLE[role].record_key),
-            expected_role=role)
+            st.session_state.get(SPEC_BY_ROLE[role].record_key) if directory else None,
+            expected_role=role, draft_directory=directory)
         if not check['ready']:
             st.error(check['message'], icon=':material/error:')
     if not uploads_ready:
@@ -413,10 +449,13 @@ def _render_confirmation(actor: str | None) -> None:
     confirmed = st.checkbox(
         'I confirm this workspace is local, confidential, and outside the repository.',
         key='wiz_privacy_confirm')
+    metadata_ready = all(_step_readiness(step, st.session_state) for step in (1, 2, 4))
+    if not metadata_ready or not workspace_text.strip():
+        st.warning(t('wizard_review_missing', st.session_state))
     create_clicked = st.button(
         'Validate and create project', type='primary',
         icon=':material/check_circle:',
-        disabled=not (confirmed and uploads_ready), key='wizard_create')
+        disabled=not (confirmed and uploads_ready and metadata_ready and workspace_text.strip()), key='wizard_create')
     if not create_clicked:
         return
     try:
@@ -425,6 +464,8 @@ def _render_confirmation(actor: str | None) -> None:
         if not still_ready:
             raise WizardUploadError(
                 'A required saved upload is no longer valid. Return to Step 3 and select it again.')
+        if not workspace_text.strip() or not all(_step_readiness(step, st.session_state) for step in (1, 2, 4)):
+            raise WizardUploadError('Complete project identity, standards and optional file validation first.')
         workspace = Path(workspace_text).expanduser().resolve()
         service = OrchestratorService(workspace)
         workspace.mkdir(parents=True, exist_ok=True)
@@ -449,11 +490,11 @@ def _render_confirmation(actor: str | None) -> None:
         st.error(_friendly_creation_error(exc), icon=':material/error:')
 
 def render(orchestrator=None, project_root=None, actor=None) -> None:
-    page_header(
-        'New Project',
-        'Five-step validation wizard for a confidential local revision workspace.',
-        icon=':material/create_new_folder:',
-    )
+    with st.container(border=True, key='srs_wizard_hero'):
+        st.caption('EJRIS  /  ' + t('projects', st.session_state))
+        page_header(t('new_project', st.session_state), t('wizard_intro', st.session_state),
+                    icon=':material/create_new_folder:')
+        st.badge(t('local_only', st.session_state), icon=':material/lock:', color='green')
     if st.session_state.get('wizard_complete'):
         banner('success',
                'Project created and registered. It can be resumed after any app restart.')
@@ -470,20 +511,24 @@ def render(orchestrator=None, project_root=None, actor=None) -> None:
     step = max(1, min(len(STEPS),
                       int(st.session_state.get('wizard_step', 1))))
     st.session_state['wizard_step'] = step
-    st.progress(step / len(STEPS),
-                text=f'Step {step} of {len(STEPS)} - {STEPS[step - 1]}')
-    with st.container(border=True):
+    _wizard_rail(step)
+    st.caption(t('wizard_position', st.session_state).format(step=step, total=len(STEPS)))
+    with st.container(border=True, key='srs_wizard_body'):
+        st.subheader(t(('wizard_identity', 'wizard_standards', 'wizard_required', 'wizard_optional', 'wizard_review')[step - 1], st.session_state), anchor=False)
         if step == 1:
-            _text_field('Project name', 'wiz_project_name',
-                        'new_project_project_name_widget')
-            _text_field('Manuscript ID', 'wiz_manuscript_id',
-                        'new_project_manuscript_id_widget')
-            _text_field('Manuscript title', 'wiz_title',
+            left, right = st.columns(2)
+            with left:
+                _text_field(t('project_name', st.session_state), 'wiz_project_name',
+                            'new_project_project_name_widget')
+            with right:
+                _text_field(t('manuscript_id', st.session_state), 'wiz_manuscript_id',
+                            'new_project_manuscript_id_widget')
+            _text_field(t('wizard_title', st.session_state), 'wiz_title',
                         'new_project_title_widget')
-            _text_field('Journal', 'wiz_journal',
+            _text_field(t('journal', st.session_state), 'wiz_journal',
                         'new_project_journal_widget')
             st.session_state['wiz_round'] = st.number_input(
-                'Revision round', min_value=1,
+                t('revision_round', st.session_state), min_value=1,
                 value=int(st.session_state.get('wiz_round', 1)),
                 key='new_project_revision_round_widget')
         elif step == 2:
@@ -509,8 +554,11 @@ def render(orchestrator=None, project_root=None, actor=None) -> None:
                 value=int(st.session_state.get('wiz_reviewer_count', 2)),
                 key='new_project_reviewer_count_widget')
         elif step == 3:
-            _render_upload(SPEC_BY_ROLE[REVIEWER_ROLE])
-            _render_upload(SPEC_BY_ROLE[MANUSCRIPT_ROLE])
+            left, right = st.columns(2)
+            with left:
+                _render_upload(SPEC_BY_ROLE[REVIEWER_ROLE])
+            with right:
+                _render_upload(SPEC_BY_ROLE[MANUSCRIPT_ROLE])
             st.caption(
                 'Zero-byte, empty, unreadable, or structurally invalid DOCX files are rejected.')
         elif step == 4:
@@ -520,4 +568,6 @@ def render(orchestrator=None, project_root=None, actor=None) -> None:
         else:
             _render_confirmation(actor)
     _persist_manifest()
+    if step < len(STEPS) and not _step_readiness(step, st.session_state):
+        st.caption(t('wizard_step_missing', st.session_state))
     _nav(step)

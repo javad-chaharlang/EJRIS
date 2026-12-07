@@ -95,7 +95,19 @@ _BASE_CSS = '''
   .ejris-timeline { grid-template-columns:repeat(6,minmax(0,1fr)); row-gap:18px; }
   .ejris-stage:nth-child(6)::after { display:none; }
 }
+/* Guided project intake shares the overview visual language. */
+.st-key-srs_wizard_hero { padding:1rem 1.3rem; border-radius:20px; background:linear-gradient(115deg,rgba(79,70,229,.08),rgba(6,182,212,.035)); }
+.st-key-srs_wizard_body { padding:1rem 1.3rem; border-radius:16px; }
+.ejris-wizard-rail { list-style:none; padding:0; margin:.4rem 0; display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); gap:9px; }
+.ejris-wizard-stage { display:flex; align-items:center; gap:9px; padding:12px; min-width:0; border:1px solid #94a3b84d; border-radius:12px; background:rgba(100,116,139,.04); font-size:.8rem; overflow-wrap:anywhere; }
+.ejris-wizard-stage span { display:grid; place-items:center; flex:0 0 29px; height:29px; border-radius:9px; color:#334155; background:#e2e8f0; font-weight:700; }
+.ejris-wizard-stage.active { border-color:#818cf8; background:#818cf81a; }
+.ejris-wizard-stage.active span { background:#4f46e5; color:white; }
+.ejris-wizard-stage.visited span { background:#ccfbf1; color:#0f766e; }
+@media(max-width:1100px) { .ejris-wizard-rail {grid-template-columns:repeat(3,minmax(0,1fr));} }
 @media (max-width: 650px) {
+  .ejris-wizard-rail {grid-template-columns:repeat(2,minmax(0,1fr));}
+  .st-key-srs_wizard_body, .st-key-srs_wizard_hero {padding:.7rem;}
   .ejris-timeline { grid-template-columns:repeat(3,minmax(0,1fr)); }
   .ejris-stage:nth-child(3n)::after { display:none; }
   .ejris-hero-art { display:none; }

@@ -52,4 +52,8 @@ Resolve draft evidence/reference IDs from project-local registries, reject unkno
 
 ## W11–W12 response and output integrity increment
 
-Bind response import and verification to current manuscript and project-source hashes; reject stale inputs, changed approved wording, omitted verified changes and unrelated actions. Require current response report hashes for download and release. Verify downloadable manuscript aliases against immutable versions. Older response packages lacking the expanded snapshot require regeneration and review. New CI pending; full end-to-end governed release and human visual review remain open.
+Bind response import and verification to current manuscript and project-source hashes; reject stale inputs, changed approved wording, omitted verified changes and unrelated actions. Require current response report hashes for download and release. Verify downloadable manuscript aliases against immutable versions. Older response packages lacking the expanded snapshot require regeneration and review. [CI at 75fdc28](https://github.com/javad-chaharlang/EJRIS/actions/runs/47771935891): 274 passed on each Python version; browser and history scan passed. Full end-to-end governed release and human visual review remain open.
+
+## Modern Studio and product showcase
+
+[CI at ffa61b4](https://github.com/javad-chaharlang/EJRIS/actions/runs/47786011218): 275 passed on each Python version, one Chromium test passed, 43 commits / 553 path-object pairs / zero history findings. The approved public design image is not yet present in main; this does not block software development. Next increment: modern five-stage wizard, scoped validation and actual synthetic browser upload test; new CI pending.

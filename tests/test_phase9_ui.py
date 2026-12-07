@@ -296,3 +296,29 @@ def test_modern_overview_uses_local_html_and_truthful_empty_metrics():
     assert 'ejris-hero-art' in _BASE_CSS
     assert 'metrics_empty' in TRANSLATIONS['en']
     assert 'metrics_empty' in TRANSLATIONS['fa']
+
+
+def test_wizard_continue_requires_identity_and_scoped_valid_uploads(tmp_path: Path):
+    from scholarly_revision.ui.pages.new_project_v9 import _step_readiness, ROLE_RECORD_KEYS
+    from scholarly_revision.services.wizard_upload_service import (
+        create_draft_directory, persist_upload, REVIEWER_ROLE, MANUSCRIPT_ROLE)
+    state = {}
+    assert not _step_readiness(1, state)
+    state.update(wiz_project_name='Synthetic', wiz_manuscript_id='SYN',
+                 wiz_title='Anonymous', wiz_journal='Journal')
+    assert _step_readiness(1, state)
+    assert not _step_readiness(2, state)
+    state['wiz_citation_style'] = 'numeric'
+    assert _step_readiness(2, state)
+    _, draft = create_draft_directory(draft_root=tmp_path / 'drafts')
+    for role, filename in [(REVIEWER_ROLE, 'synthetic_reviewer_comments.docx'),
+                           (MANUSCRIPT_ROLE, 'synthetic_manuscript.docx')]:
+        state[ROLE_RECORD_KEYS[role]] = persist_upload(
+            payload=(FIXTURES / filename).read_bytes(), original_name=filename,
+            mime_type=None, role=role, draft_directory=draft)
+    assert not _step_readiness(3, state)
+    state['new_project_draft_directory'] = str(draft)
+    assert _step_readiness(3, state)
+    assert _step_readiness(4, state)
+    Path(state[ROLE_RECORD_KEYS[MANUSCRIPT_ROLE]]['temporary_path']).unlink()
+    assert not _step_readiness(3, state)
