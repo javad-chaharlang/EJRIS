@@ -14,7 +14,7 @@ SYNTHETIC_FIXTURES = {
 }
 # Explicitly approved illustrative UI concept; exact uploaded bytes only.
 PUBLIC_DESIGN_ASSETS = {
-    'docs/ejris-studio-preview.webp': '11800ec5fed1044d6d6c69b5e541f6bc79751620',
+    'docs/assets/ejris-studio-preview.webp': '11800ec5fed1044d6d6c69b5e541f6bc79751620',
 }
 PRIVATE_DIRS = {
     'workspace', 'workspaces', 'projects', 'private_data', 'manuscripts',
