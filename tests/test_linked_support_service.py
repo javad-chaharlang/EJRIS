@@ -1,0 +1,69 @@
+from datetime import datetime, UTC
+from pathlib import Path
+
+import pytest
+
+from phase5_helpers import make_phase5_project, complete_and_import_drafts, decide_all_drafts
+from scholarly_revision.models.revision_draft import RevisionDraft
+from scholarly_revision.services.gap_analysis_service import read_json, write_json
+from scholarly_revision.services.linked_support_service import linked_support_snapshot
+from scholarly_revision.services.comment_approval_service import (
+    prepare_comment_approval, record_comment_approval_decision, validate_approved_support,
+)
+from scholarly_revision.workflows.revision_execution_workflow import (
+    prepare_revision_drafts, import_completed_revision_drafts,
+)
+
+
+def evidence(status='VERIFIED'):
+    return {'evidence_id': 'E-SYNTHETIC', 'evidence_type': 'synthetic',
+            'title': 'Anonymous evidence', 'source_description': 'Anonymous test record',
+            'related_comment_ids': ['R1-C01'], 'status': status,
+            'verified_by': 'synthetic-reviewer' if status == 'VERIFIED' else None,
+            'verified_at': datetime(2026, 1, 1, tzinfo=UTC).isoformat() if status == 'VERIFIED' else None}
+
+
+def test_manual_import_rejects_unknown_evidence(tmp_path: Path):
+    root = make_phase5_project(tmp_path, action_count=1)
+    prepare_revision_drafts(root)
+    payload = read_json(root / 'working' / 'revision_draft_template.json')
+    payload['drafts'][0]['draft'].update(proposed_text='Anonymous change.', draft_status='DRAFTED',
+                                         evidence_ids=['E-SYNTHETIC'])
+    path = write_json(root / 'working' / 'completed.json', payload)
+    with pytest.raises(ValueError, match='unknown evidence ID'):
+        import_completed_revision_drafts(root, path)
+    write_json(root / 'working' / 'evidence_records.json', [evidence()])
+    assert import_completed_revision_drafts(root, path).draft_count == 1
+
+
+@pytest.mark.parametrize('status', ['PROVIDED', 'VERIFIED'])
+def test_linked_support_is_bound_to_package(tmp_path: Path, status: str):
+    root = make_phase5_project(tmp_path, action_count=1)
+    complete_and_import_drafts(root)
+    decide_all_drafts(root)
+    path = root / 'working' / 'revision_drafts.json'
+    payload = read_json(path)
+    payload['drafts'][0]['draft']['evidence_ids'] = ['E-SYNTHETIC']
+    write_json(path, payload)
+    draft = RevisionDraft.model_validate(payload['drafts'][0]['draft'])
+    source = root / 'working' / 'evidence_records.json'
+    write_json(source, [evidence(status)])
+    snapshot = linked_support_snapshot(root, draft)
+    assert snapshot['verified'] == (status == 'VERIFIED')
+    prepare_comment_approval(root)
+    records = read_json(root / 'working' / 'comment_approval_working.json')['records']
+    if status == 'PROVIDED':
+        with pytest.raises(ValueError, match='verified linked support'):
+            record_comment_approval_decision(root, comment_id='R1-C01', proposed_response='Synthetic.',
+                decision='APPROVE_PACKAGE', decision_maker='synthetic-author', approved_draft_ids=[draft.draft_id])
+        return
+    bundle = None
+    for record in records:
+        _, bundle = record_comment_approval_decision(root, comment_id=record['comment_id'],
+            proposed_response='Synthetic.', decision='APPROVE_PACKAGE', decision_maker='synthetic-author',
+            approved_draft_ids=[draft.draft_id] if record['comment_id']=='R1-C01' else [])
+    assert bundle is not None
+    validate_approved_support(root, bundle, [draft])
+    write_json(source, [dict(evidence(), title='Changed synthetic evidence')])
+    with pytest.raises(ValueError, match='support changed'):
+        validate_approved_support(root, bundle, [draft])

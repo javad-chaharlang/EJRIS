@@ -60,6 +60,7 @@ class CommentApprovalRecord(BaseModel):
     source_document_hash: str
     related_draft_ids: list[str] = Field(default_factory=list)
     related_draft_hashes: dict[str, str] = Field(default_factory=dict)
+    related_support_hashes: dict[str, str] = Field(default_factory=dict)
     proposed_response: str = Field(min_length=1)
     approved_response: str | None = None
     author_modified_response: str | None = None
@@ -84,7 +85,7 @@ class CommentApprovalRecord(BaseModel):
             raise ValueError('hash values must be lowercase SHA-256 hex strings')
         return normalized
 
-    @field_validator('related_draft_hashes')
+    @field_validator('related_draft_hashes', 'related_support_hashes')
     @classmethod
     def validate_draft_hashes(cls, values: dict[str, str]) -> dict[str, str]:
         normalized = {key: value.lower() for key, value in values.items()}
@@ -109,6 +110,8 @@ class CommentApprovalRecord(BaseModel):
         approved = set(self.approved_draft_ids)
         if set(self.related_draft_hashes) != related:
             raise ValueError('related_draft_hashes must cover every related draft exactly')
+        if not set(self.related_support_hashes).issubset(related):
+            raise ValueError('related support hashes must refer to linked drafts')
         if not approved.issubset(related):
             raise ValueError('approved_draft_ids must be a subset of related_draft_ids')
         if self.decision is CommentApprovalDecision.APPROVE_PACKAGE:

@@ -19,6 +19,7 @@ from scholarly_revision.models.reviewer import ReviewerComment, RevisionAction
 from scholarly_revision.models.revision_draft import RevisionDraft
 from scholarly_revision.services.gap_analysis_service import read_json
 from scholarly_revision.services.project_workspace import sha256_file
+from scholarly_revision.services.linked_support_service import linked_support_snapshot
 
 
 _ABSOLUTE_LOCATION = re.compile(
@@ -375,6 +376,7 @@ def import_revision_drafts(
             raise ValueError(f'{draft.draft_id} contains unauthorized approval or application state')
         if draft.operation is not RevisionOperation.DELETE_PARAGRAPH and not draft.proposed_text.strip():
             raise ValueError(f'{draft.draft_id} has empty replacement text')
+        linked_support_snapshot(root, draft)  # Reject fabricated or unrelated local identifiers.
         if draft.scientific_claim_ids and not draft.evidence_ids:
             raise ValueError(f'{draft.draft_id} proposes claims without evidence links')
         if action.evidence_requirements and draft.scientific_claim_ids and not draft.evidence_ids:

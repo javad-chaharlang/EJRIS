@@ -17,6 +17,7 @@ from scholarly_revision.models.comment_approval import (
 from scholarly_revision.models.reviewer import ReviewerComment
 from scholarly_revision.models.revision_draft import RevisionDraft
 from scholarly_revision.services.gap_analysis_service import read_json, write_json
+from scholarly_revision.services.linked_support_service import linked_support_snapshot
 
 
 APPROVAL_TEMPLATE = 'comment_approval_template.json'
@@ -39,6 +40,7 @@ def validate_working_review_snapshot(root: Path, payload: dict[str, Any]) -> Non
     fresh = build_comment_approval_template(
         read_json(root / 'working' / 'revision_drafts.json'),
         read_json(root / 'working' / 'reviewer_comments.json'),
+        project_root=root,
     )
     records = payload.get('records', [])
     current = {record['comment_id']: record for record in fresh['records']}
@@ -48,7 +50,7 @@ def validate_working_review_snapshot(root: Path, payload: dict[str, Any]) -> Non
         raise ValueError('review snapshot is stale: comment inventory or source changed')
     fields = ('approval_id', 'exact_comment', 'exact_comment_sha256',
               'source_document_hash', 'related_draft_ids',
-              'related_draft_hashes', 'proposed_changes')
+              'related_draft_hashes', 'related_support_hashes', 'proposed_changes')
     for record in records:
         if any(record.get(field) != current[record['comment_id']].get(field)
                for field in fields):
@@ -80,6 +82,7 @@ def _draft_entries(drafts_payload: dict[str, Any]) -> list[tuple[dict[str, Any],
 def build_comment_approval_template(
     drafts_payload: dict[str, Any],
     comments: Iterable[ReviewerComment | dict[str, Any]],
+    *, project_root: Path | None = None,
 ) -> dict[str, Any]:
     '''Create one review packet for every exact reviewer/editor/general comment.'''
 
@@ -92,8 +95,12 @@ def build_comment_approval_template(
         raise ValueError('duplicate reviewer comment IDs are not permitted')
     grouped: dict[str, list[dict[str, Any]]] = defaultdict(list)
     source_hashes: set[str] = set()
+    if len({draft.draft_id for _, draft in entries}) != len(entries):
+        raise ValueError('duplicate draft IDs in comment approval inventory')
     for entry, draft in entries:
         source_hashes.add(draft.source_document_hash)
+        support = (linked_support_snapshot(project_root, draft) if project_root is not None
+                   else {'sha256': None, 'verified': not (draft.evidence_ids or draft.reference_ids), 'records': []})
         exact_items = entry.get('exact_reviewer_comments')
         if not isinstance(exact_items, list):
             raise ValueError('draft entry lacks exact_reviewer_comments')
@@ -119,6 +126,7 @@ def build_comment_approval_template(
                 'manual_handling_required': draft.manual_handling_required,
                 'highlight': draft.highlight.value,
                 'draft_sha256': draft_fingerprint(draft),
+                'support': support,
             })
     if len(source_hashes) != 1:
         raise ValueError('all drafts must share one source document hash')
@@ -136,6 +144,8 @@ def build_comment_approval_template(
             'related_draft_hashes': {
                 item['draft_id']: item['draft_sha256'] for item in changes
             },
+            'related_support_hashes': {item['draft_id']: item['support']['sha256']
+                                       for item in changes if item['support']['sha256']},
             'proposed_changes': changes,
             'proposed_response': '',
             'decision': None,
@@ -207,7 +217,7 @@ def prepare_comment_approval(project_root: str | Path) -> Path:
     root = Path(project_root).expanduser().resolve()
     drafts = read_json(root / 'working' / 'revision_drafts.json')
     comments = read_json(root / 'working' / 'reviewer_comments.json')
-    template = build_comment_approval_template(drafts, comments)
+    template = build_comment_approval_template(drafts, comments, project_root=root)
     template_path = write_json(root / 'working' / APPROVAL_TEMPLATE, template)
     write_json(root / 'working' / APPROVAL_WORKING, template)
     return template_path
@@ -258,11 +268,12 @@ def record_comment_approval_decision(
         for item in target.get('proposed_changes', [])
         if item.get('text_approval_state') == 'APPROVED'
         and not item.get('manual_handling_required')
+        and item.get('support', {}).get('verified') is True
     }
     if set(selected_drafts) - text_eligible:
         raise ValueError(
             'comment-package approval may authorize only exact-text-approved, '
-            'non-manual linked drafts'
+            'non-manual linked drafts with verified linked support'
         )
     if selected is CommentApprovalDecision.APPROVE_PACKAGE:
         approved_response = proposed_response
@@ -277,6 +288,7 @@ def record_comment_approval_decision(
         source_document_hash=str(payload['source_document_hash']),
         related_draft_ids=list(target.get('related_draft_ids', [])),
         related_draft_hashes=dict(target.get('related_draft_hashes', {})),
+        related_support_hashes=dict(target.get('related_support_hashes', {})),
         proposed_response=proposed_response,
         approved_response=approved_response,
         author_modified_response=author_modified_response,
@@ -368,6 +380,18 @@ def changed_approved_draft_ids(
     return changed
 
 
+def validate_approved_support(root: Path, bundle: CommentApprovalBundle, drafts: list[RevisionDraft]) -> None:
+    '''Reject changed, absent or unverified support for any authorized draft.'''
+    current = {draft.draft_id: draft for draft in drafts}
+    for record in bundle.records:
+        for identity in record.approved_draft_ids:
+            if identity not in current:
+                raise ValueError('approved support refers to missing draft: ' + identity)
+            snapshot = linked_support_snapshot(root, current[identity])
+            if not snapshot['verified'] or snapshot['sha256'] != record.related_support_hashes.get(identity):
+                raise ValueError('approved linked support changed or is unverified: ' + identity)
+
+
 def approved_response_map(project_root: str | Path) -> dict[str, str]:
     root = Path(project_root).expanduser().resolve()
     path = root / 'working' / APPROVAL_PACKET
@@ -375,6 +399,8 @@ def approved_response_map(project_root: str | Path) -> dict[str, str]:
         return {}
     bundle = validate_comment_approval_bundle(read_json(path))
     validate_comment_inventory(bundle, read_json(root / 'working' / 'reviewer_comments.json'))
+    drafts = [draft for _, draft in _draft_entries(read_json(root / 'working' / 'revision_drafts.json'))]
+    validate_approved_support(root, bundle, drafts)
     return {
         record.comment_id: record.approved_response
         for record in bundle.records

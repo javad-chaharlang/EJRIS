@@ -290,6 +290,7 @@ def _render_comment_package_approval(
                     'Operation': item.get('operation'),
                     'Text approval': item.get('text_approval_state'),
                     'Manual': item.get('manual_handling_required'),
+                    'Linked support': ('Verified' if item.get('support', {}).get('verified') else 'Needs review'),
                     'Highlight': item.get('highlight'),
                     'Target IDs': ', '.join(item.get('target_element_ids', [])),
                     'Approved manuscript text': item.get(
@@ -306,6 +307,15 @@ def _render_comment_package_approval(
                 f"{change.get('draft_id')} · {change.get('target_section')}"
             ):
                 st.caption(f"Action: {change.get('action_id')} · Highlight: {change.get('highlight')} · Target: {', '.join(change.get('target_element_ids', []))}")
+                support = change.get('support', {})
+                if support.get('records'):
+                    st.markdown('**Linked evidence and references**')
+                    st.dataframe(support['records'], hide_index=True)
+                    st.caption('Verification reflects local registry records; it is not an independent scientific check.')
+                elif support.get('verified') is True:
+                    st.caption('No support records linked. This does not certify that the scientific claim needs no evidence.')
+                if not support.get('verified'):
+                    st.warning('Linked support is missing, unverified or from an older review snapshot. Refresh before authorizing application.')
                 old, new = st.columns(2)
                 with old:
                     st.text_area('Original text', value=change.get('original_text_snapshot') or '',
@@ -328,6 +338,7 @@ def _render_comment_package_approval(
         for item in proposed_changes
         if item.get('text_approval_state') == 'APPROVED'
         and not item.get('manual_handling_required')
+        and item.get('support', {}).get('verified') is True
     ]
     related_ids = eligible_defaults
     decision_options = [item.value for item in CommentApprovalDecision]

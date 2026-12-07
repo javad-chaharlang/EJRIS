@@ -116,6 +116,13 @@
           "title": "Related Draft Ids",
           "type": "array"
         },
+        "related_support_hashes": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "title": "Related Support Hashes",
+          "type": "object"
+        },
         "rewrite_instruction": {
           "anyOf": [
             {

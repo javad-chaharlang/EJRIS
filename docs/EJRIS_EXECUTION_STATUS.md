@@ -44,4 +44,8 @@ Clean-copy generation preserves original OPC members and validates exact permitt
 
 ## W05–W10 governed drafting and QA increment
 
-Lock prepared action identity, target, operation, highlight and manual-handling policy at draft import; reject imported approval/application state. Refuse mixed-format paragraph replacement, publish staged/reopened DOCX without overwrite, and expose recorded QA findings and current manuscript hash status in the UI. Added synthetic negative/positive regressions. CI pending. The manual path for complex objects, full evidence validation and actual QA interaction/visual acceptance remain open.
+Lock prepared action identity, target, operation, highlight and manual-handling policy at draft import; reject imported approval/application state. Refuse mixed-format paragraph replacement, publish staged/reopened DOCX without overwrite, and expose recorded QA findings and current manuscript hash status in the UI. Added synthetic negative/positive regressions. [CI at 865f5d0](https://github.com/javad-chaharlang/EJRIS/actions/runs/47701047157): 268 passed in both Python versions, 1 Chromium test passed, 36 commits / 523 path-object pairs / zero history findings. The manual path for complex objects and actual QA interaction/visual acceptance remain open.
+
+## W05–W07/L6 linked support increment
+
+Resolve draft evidence/reference IDs from project-local registries, reject unknown/duplicate/unrelated IDs, expose linked status in comment review, and bind approved support metadata hashes to G3 before mutation and response preparation. Registry verification flags are recorded author assertions, not independent source-file, bibliographic or scientific verification. Legacy packages with linked support require renewed approval; no-link legacy packets remain compatible for application. Full claim-level evidence and source-file integrity validation are still required. CI pending.

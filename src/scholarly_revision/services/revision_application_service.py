@@ -23,6 +23,7 @@ from scholarly_revision.services.comment_approval_service import (
     eligible_draft_ids,
     validate_comment_approval_bundle,
     validate_comment_inventory,
+    validate_approved_support,
 )
 from scholarly_revision.services.document_version_service import (
     allocate_document_versions,
@@ -135,6 +136,7 @@ def apply_approved_revision_texts(
             'approved draft changed after researcher approval: '
             + ', '.join(sorted(changed_after_approval))
         )
+    validate_approved_support(root, comment_bundle, drafts)
     comment_eligible_ids = eligible_draft_ids(comment_bundle, drafts)
     if comment_bundle.source_document_hash != expected_hash:
         raise ValueError('comment approval packet targets a different source document')
