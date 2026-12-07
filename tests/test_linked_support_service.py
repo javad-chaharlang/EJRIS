@@ -110,3 +110,36 @@ def test_declared_evidence_source_changes_invalidate_approval(tmp_path, mutation
         assert support_inventory(root)[0]['source_status'] == 'OUTSIDE_PROJECT'
     with pytest.raises(ValueError, match='support changed'):
         validate_approved_support(root, bundle, [draft])
+
+
+@pytest.mark.parametrize('source_path', ['../outside.txt', 'input/../../outside.txt'])
+def test_evidence_lexical_traversal_is_refused_before_hashing(tmp_path, monkeypatch, source_path):
+    from scholarly_revision.models.evidence import EvidenceRecord
+    from scholarly_revision.services import linked_support_service as support
+    root = tmp_path / 'project'
+    root.mkdir()
+    def unexpected_hash(path):
+        pytest.fail('must not hash a source outside the project')
+    monkeypatch.setattr(support, 'sha256_file', unexpected_hash)
+    record = EvidenceRecord.model_validate(dict(evidence(), source_path=source_path))
+    assert support._evidence_source(root, record) == {'source_status': 'OUTSIDE_PROJECT'}
+
+
+@pytest.mark.parametrize('target_inside', [True, False])
+def test_evidence_symlink_directory_is_refused_before_hashing(tmp_path, monkeypatch, target_inside):
+    from scholarly_revision.models.evidence import EvidenceRecord
+    from scholarly_revision.services import linked_support_service as support
+    root = tmp_path / 'project'
+    root.mkdir()
+    target = (root if target_inside else tmp_path) / 'source-directory'
+    target.mkdir()
+    (target / 'anonymous.txt').write_text('synthetic evidence', encoding='utf-8')
+    try:
+        (root / 'linked').symlink_to(target, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip('symlinks unavailable on this host')
+    def unexpected_hash(path):
+        pytest.fail('must not hash a symlinked source')
+    monkeypatch.setattr(support, 'sha256_file', unexpected_hash)
+    record = EvidenceRecord.model_validate(dict(evidence(), source_path='linked/anonymous.txt'))
+    assert support._evidence_source(root, record) == {'source_status': 'SYMLINK_REFUSED'}

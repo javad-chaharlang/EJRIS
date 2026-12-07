@@ -41,14 +41,19 @@ def _evidence_source(root: Path, record: EvidenceRecord) -> dict[str, Any]:
         return {'source_status': 'NOT_DECLARED'}
     path = root / record.source_path
     try:
+        # Classify a lexical escape before relative_to() can raise ValueError.
+        if not path.is_relative_to(root):
+            return {'source_status': 'OUTSIDE_PROJECT'}
         relative = path.relative_to(root)
-        if '..' in relative.parts or not path.resolve().is_relative_to(root):
+        if '..' in relative.parts:
             return {'source_status': 'OUTSIDE_PROJECT'}
         current = root
         for part in relative.parts:
             current = current / part
             if current.is_symlink():
                 return {'source_status': 'SYMLINK_REFUSED'}
+        if not path.resolve().is_relative_to(root):
+            return {'source_status': 'OUTSIDE_PROJECT'}
         if not path.is_file():
             return {'source_status': 'MISSING'}
         return {'source_status': 'PRESENT', 'source_sha256': sha256_file(path)}
