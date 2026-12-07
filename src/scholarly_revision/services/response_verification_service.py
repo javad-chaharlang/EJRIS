@@ -11,7 +11,7 @@ from scholarly_revision.models.response_package import (
     CommentResolution, LocationStatus, ResponsePackage, ResponseStatus,
 )
 from scholarly_revision.services.gap_analysis_service import read_json, write_json
-from scholarly_revision.services.response_letter_service import load_response_sources, response_source_hashes
+from scholarly_revision.services.response_letter_service import load_response_sources, response_source_hashes, response_support_scope
 from scholarly_revision.services.comment_approval_service import approved_response_map
 from scholarly_revision.services.project_workspace import sha256_file
 from scholarly_revision.tools.location_verifier import verify_locations
@@ -216,13 +216,14 @@ def verify_response_package(
                     _issue(issues, 'CHANGE_ABSENT', entry.comment_id, 'Applied revision text is absent from the manuscript.')
             if entry.changes_made.strip() and not entry.related_change_ids:
                 _issue(issues, 'FALSE_CHANGE_CLAIM', entry.comment_id, 'Response reports a change without ChangeLog IDs.')
+            evidence_scope, reference_scope = response_support_scope(sources, entry.comment_id)
             for evidence_id in entry.related_evidence_ids:
                 item = evidence.get(evidence_id)
-                if item is None or str(item.get('status')) != 'VERIFIED':
+                if item is None or str(item.get('status')) != 'VERIFIED' or evidence_id not in evidence_scope:
                     _issue(issues, 'MISSING_EVIDENCE', entry.comment_id, 'Response cites missing or unverified evidence.')
             for reference_id in entry.related_reference_ids:
-                if reference_id not in references:
-                    _issue(issues, 'MISSING_REFERENCE', entry.comment_id, 'Response cites a missing ReferenceRecord.')
+                if reference_id not in references or reference_id not in reference_scope:
+                    _issue(issues, 'MISSING_REFERENCE', entry.comment_id, 'Response cites a missing, unverified or unrelated ReferenceRecord.')
             location_status = entry.location_status
             if entry.verified_locations:
                 location_results = verify_locations(

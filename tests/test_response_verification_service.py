@@ -87,3 +87,25 @@ def test_response_report_rejects_changed_downloadable_docx(tmp_path: Path) -> No
     document.add_paragraph('Changed synthetic content.')
     document.save(path)
     assert not response_report_current(root, report)
+
+
+def test_response_snapshot_tracks_declared_evidence_bytes(tmp_path):
+    from scholarly_revision.services.gap_analysis_service import write_json
+    from scholarly_revision.services.response_letter_service import response_source_hashes
+    from scholarly_revision.services.response_verification_service import response_report_current
+    from scholarly_revision.workflows.finalization_workflow import generate_response_letter, verify_response_letter
+    root = make_ready_phase7_project(tmp_path)
+    source = root / 'input' / 'anonymous-evidence.txt'
+    source.write_text('anonymous fixture', encoding='utf-8')
+    write_json(root / 'working' / 'evidence_records.json', {'evidence_records': [{
+        'evidence_id': 'E-SYN', 'evidence_type': 'synthetic', 'title': 'Anonymous evidence',
+        'source_path': 'input/anonymous-evidence.txt', 'source_description': 'Synthetic fixture',
+        'status': 'VERIFIED', 'verified_by': 'anonymous-reviewer', 'verified_at': '2030-01-01T00:00:00Z',
+    }]})
+    generated = generate_response_letter(root, root / 'working' / 'completed_response.json')
+    assert verify_response_letter(root, generated.response_letter_path).passed
+    report = read_json(root / 'audit' / 'response_verification_report.json')
+    assert response_report_current(root, report)
+    assert 'evidence-source/E-SYN' in response_source_hashes(root)
+    source.write_text('changed anonymous fixture', encoding='utf-8')
+    assert not response_report_current(root, report)

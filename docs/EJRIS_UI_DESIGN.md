@@ -50,3 +50,7 @@ Expose canonical typed evidence and manifest reference records through Input Fil
 ## Seventh increment — Scientific QA Center
 
 Use a shared backend current-project QA snapshot rather than file existence or a UI-only manuscript hash check. Show unresolved severity counts, suppress stale KPIs, retain recorded findings for inspection and disable stale decision download/import. Release gate also requires current QA. Visual and localization acceptance pending.
+
+## Eighth increment — Response Letter Center
+
+Separate historical responses from a current passing verification; use real counts, two-column exact comment and author-response previews, expandable traceability and scoped read-only widgets. Canonical support records and source bytes are checked by backend. Legacy registries need migration. No change to external transmission approvals. CI and visual acceptance pending.

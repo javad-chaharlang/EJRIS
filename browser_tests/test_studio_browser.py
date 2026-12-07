@@ -148,6 +148,9 @@ def test_browser_modern_wizard_required_inputs(studio):
             expect(page.get_by_text('Filename: synthetic_reviewer_comments.docx', exact=True)).to_be_visible(timeout=30000)
             expect(next_button).to_be_disabled()
             page.locator('input[type=file]').nth(1).set_input_files(str(FIXTURES / 'synthetic_manuscript.docx'))
+            expect(page.get_by_text('Filename: synthetic_manuscript.docx', exact=True)).to_be_visible(timeout=30000)
+            # Streamlit may briefly retain a previous widget during upload reruns.
+            expect(next_button).to_have_count(1, timeout=30000)
             expect(next_button).to_be_enabled(timeout=30000)
             if os.environ.get('EJRIS_UI_SCREENSHOTS'):
                 page.screenshot(path=str(folder / 'wizard-inputs.png'), full_page=True)

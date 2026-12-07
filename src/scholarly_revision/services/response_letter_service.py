@@ -23,6 +23,7 @@ from scholarly_revision.services.config_loader import load_project_manifest
 from scholarly_revision.services.comment_approval_service import approved_response_map
 from scholarly_revision.services.gap_analysis_service import read_json, write_json
 from scholarly_revision.services.project_workspace import sha256_file
+from scholarly_revision.services.linked_support_service import evidence_records, reference_records, support_inventory
 from scholarly_revision.tools.location_verifier import verify_locations
 
 
@@ -66,7 +67,10 @@ def response_source_hashes(root: Path) -> dict[str, str]:
                      'reference_registry.json', 'references.json',
                      'results_registry.json', 'experimental_results.json'):
             paths[f'{directory}/{name}'] = root / directory / name
-    manifest = load_project_manifest(paths['project_manifest'])
+    manifest_path = paths['project_manifest']
+    if manifest_path.is_symlink() or not manifest_path.resolve().is_relative_to(root):
+        raise ValueError('response manifest is outside the project or a symbolic link')
+    manifest = load_project_manifest(manifest_path)
     for role in ('reference_registry', 'result_registry'):
         name = getattr(manifest.input_files, role)
         if name:
@@ -77,11 +81,25 @@ def response_source_hashes(root: Path) -> dict[str, str]:
             raise ValueError('response source is outside the project or a symbolic link')
         if path.is_file():
             result[key] = sha256_file(path)
+    # Include the current bytes (or explicit unavailable state) of declared evidence sources.
+    for row in support_inventory(root):
+        if row['kind'] == 'Evidence' and row['source_status'] != 'NOT_DECLARED':
+            result['evidence-source/' + row['id']] = row.get('source_sha256', row['source_status'])
     return result
 
 
 def load_response_sources(project_root: str | Path) -> dict[str, Any]:
     root = Path(project_root).expanduser().resolve()
+    response_source_hashes(root)  # refuse escaped sources before reading records
+    manifest = load_project_manifest(root / 'config' / 'project_manifest.yaml')
+    results_name = manifest.input_files.result_registry
+    if results_name:
+        raw_results = read_json(root / 'input' / results_name)
+        results = raw_results if isinstance(raw_results, list) else raw_results.get('results', raw_results.get('records')) if isinstance(raw_results, dict) else None
+        if not isinstance(results, list) or any(not isinstance(item, dict) for item in results):
+            raise ValueError('registered results must contain a list of records')
+    else:
+        results = _registry(root, ('results_registry.json', 'experimental_results.json'))
     comments_raw = read_json(root / 'working' / 'reviewer_comments.json')
     plan = read_json(root / 'working' / 'revision_plan.json')
     change_payload = _optional_json(root / 'audit' / 'change_log.json', {'changes': []})
@@ -102,11 +120,33 @@ def load_response_sources(project_root: str | Path) -> dict[str, Any]:
         'actions': actions,
         'changes': changes,
         'drafts': drafts,
-        'evidence': _registry(root, ('evidence_registry.json', 'evidence_records.json')),
-        'references': _registry(root, ('reference_registry.json', 'references.json')),
-        'results': _registry(root, ('results_registry.json', 'experimental_results.json')),
+        'evidence': [item.model_dump(mode='json', exclude={'source_path'}) for item in evidence_records(root).values()],
+        'references': [item.model_dump(mode='json') for item in reference_records(root).values()],
+        'support_inventory': support_inventory(root),
+        'results': results,
         'qa': _optional_json(root / 'audit' / 'scientific_qa_report.json', {}),
     }
+
+
+def response_support_scope(sources: dict[str, Any], comment_id: str) -> tuple[set[str], set[str]]:
+    """Only approved action evidence and verified applied-draft support can be cited."""
+    actions = {item.action_id: item for item in sources['actions']
+               if comment_id in item.comment_ids and item.approval_state.value == 'APPROVED'}
+    applied_ids = {item.draft_id for item in sources['changes']
+                   if item.verification_status == 'VERIFIED' and comment_id in item.comment_ids
+                   and item.action_id in actions}
+    applied = [item for item in sources['drafts']
+               if item.draft_id in applied_ids and item.action_id in actions
+               and comment_id in item.comment_ids]
+    evidence_ids = {value for item in actions.values() for value in item.evidence_ids}
+    evidence_ids.update(value for item in applied for value in item.evidence_ids)
+    reference_ids = {value for item in applied for value in item.reference_ids}
+    rows = sources['support_inventory']
+    allowed = lambda row: row['verified'] and (not row['comments'] or comment_id in row['comments'])
+    return (
+        {row['id'] for row in rows if row['kind'] == 'Evidence' and row['id'] in evidence_ids and allowed(row)},
+        {row['id'] for row in rows if row['kind'] == 'Reference' and row['id'] in reference_ids and allowed(row)},
+    )
 
 
 def _location_for(change: ChangeRecord) -> list[str]:
@@ -129,21 +169,19 @@ def build_response_drafting_package(project_root: str | Path) -> dict[str, Any]:
     manifest = load_project_manifest(root / 'config' / 'project_manifest.yaml')
     actions: list[RevisionAction] = sources['actions']
     changes: list[ChangeRecord] = sources['changes']
-    drafts: list[RevisionDraft] = sources['drafts']
     evidence = {str(item.get('evidence_id')): item for item in sources['evidence']}
     references = {str(item.get('reference_id')): item for item in sources['references']}
     preapproved_responses = approved_response_map(root)
     entries = []
     for number, comment in enumerate(sources['comments'], start=1):
         linked_actions = [item for item in actions if comment.comment_id in item.comment_ids]
-        linked_changes = [item for item in changes if comment.comment_id in item.comment_ids]
-        linked_drafts = [item for item in drafts if comment.comment_id in item.comment_ids]
-        evidence_ids = list(dict.fromkeys(
-            value for item in linked_actions for value in item.evidence_ids
-        ))
-        reference_ids = list(dict.fromkeys(
-            value for item in linked_drafts for value in item.reference_ids
-        ))
+        linked_changes = [item for item in changes if comment.comment_id in item.comment_ids
+                          and item.verification_status == 'VERIFIED']
+        evidence_scope, reference_scope = response_support_scope(sources, comment.comment_id)
+        evidence_ids, reference_ids = sorted(evidence_scope), sorted(reference_scope)
+        missing_evidence_ids = sorted({value for item in linked_actions
+                                       if item.approval_state.value == 'APPROVED'
+                                       for value in item.evidence_ids} - evidence_scope)
         candidates = list(dict.fromkeys(
             location for item in linked_changes for location in _location_for(item)
         ))
@@ -188,6 +226,7 @@ def build_response_drafting_package(project_root: str | Path) -> dict[str, Any]:
                 references[item_id] for item_id in reference_ids
                 if item_id in references and references[item_id].get('bibliographic_verified') is True
             ],
+            'unavailable_evidence_ids': missing_evidence_ids,
             'verified_locations': verified_locations,
             'unresolved_limitations': list(dict.fromkeys(
                 value for item in linked_actions for value in item.unresolved_questions
@@ -210,7 +249,7 @@ def build_response_drafting_package(project_root: str | Path) -> dict[str, Any]:
                     item_id in evidence and str(evidence[item_id].get('status')) == 'VERIFIED'
                     for item_id in evidence_ids
                 ) else (
-                    EvidenceStatus.MISSING.value if evidence_ids
+                    EvidenceStatus.MISSING.value if missing_evidence_ids
                     else EvidenceStatus.NOT_REQUIRED.value
                 )
             ),
@@ -304,12 +343,13 @@ def _strict_entries(
                 raise ValueError(f'{entry.comment_id} references an invalid ChangeLog record')
             if change.verification_status != 'VERIFIED':
                 raise ValueError(f'{entry.comment_id} references an unverified change')
+        evidence_scope, reference_scope = response_support_scope(sources, entry.comment_id)
         for evidence_id in entry.related_evidence_ids:
-            if evidence_id not in evidence or str(evidence[evidence_id].get('status')) != 'VERIFIED':
+            if evidence_id not in evidence or str(evidence[evidence_id].get('status')) != 'VERIFIED' or evidence_id not in evidence_scope:
                 raise ValueError(f'{entry.comment_id} references missing or unverified evidence')
         for reference_id in entry.related_reference_ids:
-            if reference_id not in references:
-                raise ValueError(f'{entry.comment_id} references a missing bibliography record')
+            if reference_id not in references or reference_id not in reference_scope:
+                raise ValueError(f'{entry.comment_id} references a missing, unverified or unrelated bibliography record')
         entries.append(entry)
     return entries
 
