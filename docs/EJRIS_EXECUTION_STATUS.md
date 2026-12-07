@@ -69,3 +69,7 @@ The exact approved concept image is now present in main and development, pinned 
 ### Evidence path classification correction
 
 [CI at 714c137](https://github.com/javad-chaharlang/EJRIS/actions/runs/47822034384): 279 passed and one failed on each Python version; browser and public-history jobs passed. An absolute outside-project path was rejected but incorrectly classified as UNREADABLE because relative_to raised before the containment check. Correct the ordering, classify lexical traversal explicitly, refuse symlink ancestors before resolution, and add regression tests proving rejected paths never reach the hash function. Original failing test remains unchanged. New CI pending.
+
+## QA currency and release gate
+
+[CI at 8944d0b](https://github.com/javad-chaharlang/EJRIS/actions/runs/47823460100): 284 passed per Python version, three Chromium tests passed, 49 commits / 578 path-object pairs / zero findings. Next increment: bind QA to canonical project-local manuscript, manifest, change log and registered input metadata; recheck before direct decision imports, resolution verification and final release. Older reports without a project snapshot require rerun. Standalone CLI registries outside the registered project are not covered by the project-local currency guarantee; source-file content behind experimental records and QA decision-package fingerprints remain open. New CI pending.

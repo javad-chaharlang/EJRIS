@@ -46,3 +46,7 @@ Add actual comment-package metrics, compact selected-comment heading, collapsibl
 ## Sixth increment — local Evidence Explorer and QA currency
 
 Expose canonical typed evidence and manifest reference records through Input Files and Reference Audit, with real counts and project-scoped search. If an evidence record declares a local source, bind its SHA-256 to the support snapshot and block approval/application on missing, unreadable or out-of-project sources. Metadata-only legacy evidence remains explicitly distinguishable. This proves file identity, not scientific validity. Dashboard QA KPIs are suppressed if current manuscript hashes cannot be verified; reference findings are explicitly marked stale. English explorer labels and visual acceptance remain open. New CI pending.
+
+## Seventh increment — Scientific QA Center
+
+Use a shared backend current-project QA snapshot rather than file existence or a UI-only manuscript hash check. Show unresolved severity counts, suppress stale KPIs, retain recorded findings for inspection and disable stale decision download/import. Release gate also requires current QA. Visual and localization acceptance pending.

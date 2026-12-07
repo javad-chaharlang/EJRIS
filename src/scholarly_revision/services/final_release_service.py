@@ -24,6 +24,7 @@ from scholarly_revision.services.manual_visual_qa_service import (
 )
 from scholarly_revision.services.response_letter_service import load_response_sources
 from scholarly_revision.services.response_verification_service import response_report_current
+from scholarly_revision.services.qa_currency_service import qa_report_current
 from scholarly_revision.tools.docx_clean_copy import validate_text_equivalence
 from scholarly_revision.tools.highlight_auditor import audit_highlights
 
@@ -94,6 +95,7 @@ def evaluate_final_release(
         findings = raw.get('findings', [])
     consistency = [ConsistencyFinding.model_validate(item) for item in findings]
     qa = sources['qa']
+    qa_current = qa_report_current(root, qa)
     approval = _approval(root, final_approval)
     agent_settings_path = root / 'config' / 'agent_settings.json'
     agent_settings = read_json(agent_settings_path) if agent_settings_path.is_file() else {}
@@ -217,9 +219,9 @@ def evaluate_final_release(
             qa, {'RESULT_INTEGRITY', 'NUMERICAL_CONSISTENCY'}
         )),
         _check(RELEASE_CHECK_CATEGORIES[9], not blocking and not qa_blockers),
-        _check(RELEASE_CHECK_CATEGORIES[10], bool(qa) and str(
+        _check(RELEASE_CHECK_CATEGORIES[10], qa_current and str(
             qa.get('final_release_readiness')
-        ) in {'READY', 'READY_WITH_WARNINGS'}),
+        ) in {'READY', 'READY_WITH_WARNINGS'}, notes=None if qa_current else 'STALE_QA_SOURCE_SNAPSHOT'),
         _check(RELEASE_CHECK_CATEGORIES[11], _qa_pass(qa, {'FRONT_MATTER'})),
         _check(RELEASE_CHECK_CATEGORIES[12], _qa_pass(qa, {'FIGURE_TABLE'})),
         _check(RELEASE_CHECK_CATEGORIES[13], _qa_pass(qa, {'EQUATION_SYMBOL'})),

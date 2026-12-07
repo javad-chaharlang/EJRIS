@@ -8,22 +8,14 @@ from scholarly_revision.models.agent_task import AgentTaskType
 from scholarly_revision.ui.agent_controls import render_agent_task_launcher
 from scholarly_revision.ui.components.studio import download, empty_state, kpis, load_json, page_header, state_banner
 from scholarly_revision.ui.state import redact_exception, save_uploaded_file
-from scholarly_revision.services.project_workspace import sha256_file
+from scholarly_revision.services.qa_currency_service import qa_report_current
 
 
-def manuscript_report_current(root: Path, report: dict) -> bool:
-    expected = report.get('source_hashes', {})
-    try:
-        return all(expected.get(key) and sha256_file(root / 'outputs' / filename) == expected[key]
-                   for key, filename in (
-                       ('highlighted_manuscript', 'Revised_Manuscript_Highlighted.docx'),
-                       ('clean_manuscript', 'Revised_Manuscript_Clean.docx'),
-                   ))
-    except (OSError, ValueError):
-        return False
+# Compatibility name used by Overview and Reference Audit.
+manuscript_report_current = qa_report_current
 
 def render(orchestrator, project_root, actor) -> None:
-    page_header('Scientific QA', 'Issue-management dashboard for deterministic integrity and consistency checks.',
+    page_header('Scientific QA Center', 'Issue-management dashboard for deterministic integrity and consistency checks.',
                 icon=':material/fact_check:')
     state_banner(orchestrator, project_root); root = Path(project_root)
     allowed = orchestrator.available_actions(root)
@@ -45,16 +37,17 @@ def render(orchestrator, project_root, actor) -> None:
     if not report: empty_state('No QA report', 'Apply verified revisions, then run the audit.'); return
     current = manuscript_report_current(root, report)
     if not current:
-        st.error('Stale or unverifiable manuscript QA report. Rerun QA on the current document versions before importing decisions.')
+        st.error('Stale or unverifiable QA report. Rerun QA on the current manuscript, change log and registered project sources before importing decisions.')
     st.caption('Recorded report: ' + str(report.get('generated_at', 'Unknown')))
-    severity = report.get('count_by_severity', {})
-    kpis([(key.title(), severity.get(key, 0), None) for key in ('BLOCKER', 'CRITICAL', 'MAJOR')])
-    kpis([('Minor', severity.get('MINOR', 0), None),
-          ('Manual review', report.get('manual_review_count', 0), None),
-          ('Recorded readiness', report.get('final_release_readiness', 'NOT_READY') if current else 'STALE', None)])
     issues = report.get('issues', [])
+    open_issues = [i for i in issues if i.get('status') in {'OPEN', 'ACKNOWLEDGED'}]
+    kpis([(key.title(), sum(i.get('severity') == key for i in open_issues) if current else '—', None)
+          for key in ('BLOCKER', 'CRITICAL', 'MAJOR')])
+    kpis([('Minor', sum(i.get('severity') == 'MINOR' for i in open_issues) if current else '—', None),
+          ('Manual review', report.get('manual_review_count', 0) if current else '—', None),
+          ('Recorded readiness', report.get('final_release_readiness', 'NOT_READY') if current else 'STALE', None)])
     scope = sha256(str(root.resolve()).encode()).hexdigest()[:16]
-    st.caption('Counts describe the recorded audit, not a new inspection or final release approval.')
+    st.caption('Counts show unresolved findings from the current recorded audit, not a new scientific inspection or final release approval. Stale reports are read-only.')
     with st.popover('Filters', icon=':material/filter_list:'):
         severities = st.multiselect('Severity', sorted({i.get('severity') for i in issues if i.get('severity')}), key=f'qa_severity_{scope}')
         categories = st.multiselect('Category', sorted({i.get('category') for i in issues if i.get('category')}), key=f'qa_category_{scope}')
@@ -80,7 +73,7 @@ def render(orchestrator, project_root, actor) -> None:
                                ('Resolution', 'resolution'), ('Verification', 'verified_by')]:
                 st.markdown(f'**{label}:**'); st.write(item.get(key) or 'Not recorded')
     else: empty_state('No matching issues', 'Adjust the filters to inspect other findings.')
-    download(root / 'audit' / 'qa_decision_template.json', 'Download decision package', 'qa_decision_download')
+    download(root / 'audit' / 'qa_decision_template.json', 'Download decision package', f'qa_decision_download_{scope}', disabled=not current)
     upload = st.file_uploader('Completed QA decisions JSON', type=['json'], key=f'qa_decision_upload_{scope}')
     if st.button('Validate and import QA decisions', icon=':material/upload:',
                  disabled=not (current and allowed['import_qa_decisions'] and upload)):

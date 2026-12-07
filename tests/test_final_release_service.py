@@ -47,3 +47,19 @@ def test_missing_visual_rendering_records_manual_qa_gate(tmp_path: Path) -> None
         if item.category == 'rendered Word documents visually inspected'
     )
     assert check.notes == 'MANUAL_VISUAL_QA_REQUIRED'
+
+
+def test_legacy_qa_report_without_project_snapshot_cannot_release(tmp_path):
+    from scholarly_revision.services.gap_analysis_service import write_json
+    root = make_ready_phase7_project(tmp_path)
+    path = root / 'audit' / 'scientific_qa_report.json'
+    payload = read_json(path)
+    payload['source_hashes'] = {key: value for key, value in payload['source_hashes'].items()
+                                if not key.startswith('project/')}
+    write_json(path, payload)
+    report = evaluate_final_release(root)
+    check = next(item for item in report.checklist.checks
+                 if item.category == 'scientific QA readiness acceptable')
+    assert not check.passed
+    assert check.notes == 'STALE_QA_SOURCE_SNAPSHOT'
+    assert not report.release_permitted
