@@ -23,6 +23,7 @@ from scholarly_revision.services.manual_visual_qa_service import (
     evaluate_manual_visual_qa,
 )
 from scholarly_revision.services.response_letter_service import load_response_sources
+from scholarly_revision.services.response_verification_service import response_report_current
 from scholarly_revision.tools.docx_clean_copy import validate_text_equivalence
 from scholarly_revision.tools.highlight_auditor import audit_highlights
 
@@ -222,7 +223,7 @@ def evaluate_final_release(
         _check(RELEASE_CHECK_CATEGORIES[11], _qa_pass(qa, {'FRONT_MATTER'})),
         _check(RELEASE_CHECK_CATEGORIES[12], _qa_pass(qa, {'FIGURE_TABLE'})),
         _check(RELEASE_CHECK_CATEGORIES[13], _qa_pass(qa, {'EQUATION_SYMBOL'})),
-        _check(RELEASE_CHECK_CATEGORIES[14], response_report.get('passed') is True),
+        _check(RELEASE_CHECK_CATEGORIES[14], response_report_current(root, response_report)),
         _check(RELEASE_CHECK_CATEGORIES[15], files_open),
         _check(RELEASE_CHECK_CATEGORIES[16], outside_git),
         _check(RELEASE_CHECK_CATEGORIES[17], all(

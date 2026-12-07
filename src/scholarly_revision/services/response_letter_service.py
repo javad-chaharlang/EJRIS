@@ -46,6 +46,40 @@ def _registry(root: Path, names: tuple[str, ...]) -> list[dict[str, Any]]:
     return []
 
 
+def response_source_hashes(root: Path) -> dict[str, str]:
+    """Bind the response to the actual local inputs and manuscript versions."""
+    root = root.resolve()
+    paths = {
+        'reviewer_comments': root / 'working' / 'reviewer_comments.json',
+        'revision_plan': root / 'working' / 'revision_plan.json',
+        'change_log': root / 'audit' / 'change_log.json',
+        'revision_drafts': root / 'working' / 'revision_drafts.json',
+        'comment_approval_packet': root / 'working' / 'comment_approval_packet.json',
+        'project_manifest': root / 'config' / 'project_manifest.yaml',
+        'highlighted_manuscript': root / 'outputs' / 'Revised_Manuscript_Highlighted.docx',
+        'clean_manuscript': root / 'outputs' / 'Revised_Manuscript_Clean.docx',
+        'rendered_locations': root / 'audit' / 'rendered_location_metadata.json',
+    }
+    # Bind every candidate for the existing registry lookup, including absence.
+    for directory in ('working', 'audit', 'config'):
+        for name in ('evidence_registry.json', 'evidence_records.json',
+                     'reference_registry.json', 'references.json',
+                     'results_registry.json', 'experimental_results.json'):
+            paths[f'{directory}/{name}'] = root / directory / name
+    manifest = load_project_manifest(paths['project_manifest'])
+    for role in ('reference_registry', 'result_registry'):
+        name = getattr(manifest.input_files, role)
+        if name:
+            paths[f'input/{role}'] = root / 'input' / name
+    result = {}
+    for key, path in paths.items():
+        if path.is_symlink() or not path.resolve().is_relative_to(root):
+            raise ValueError('response source is outside the project or a symbolic link')
+        if path.is_file():
+            result[key] = sha256_file(path)
+    return result
+
+
 def load_response_sources(project_root: str | Path) -> dict[str, Any]:
     root = Path(project_root).expanduser().resolve()
     comments_raw = read_json(root / 'working' / 'reviewer_comments.json')
@@ -352,13 +386,7 @@ def import_response_draft(
         if change.verification_status == 'VERIFIED'
     })
     summary = [f'Applied and verified revisions are recorded in {name}.' for name in verified_sections]
-    hashes = {
-        name: sha256_file(path) for name, path in {
-            'reviewer_comments': root / 'working' / 'reviewer_comments.json',
-            'revision_plan': root / 'working' / 'revision_plan.json',
-            'change_log': root / 'audit' / 'change_log.json',
-        }.items() if path.is_file()
-    }
+    hashes = response_source_hashes(root)
     package = ResponsePackage(
         generated_at=datetime.now(UTC),
         manuscript_title=manifest.manuscript_title,

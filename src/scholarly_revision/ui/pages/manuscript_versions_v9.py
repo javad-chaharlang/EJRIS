@@ -47,6 +47,7 @@ def render(orchestrator, project_root, actor) -> None:
                 ('Marked / clean text equivalence', 'highlighted_clean_text_equivalent'),
                 ('Marked / clean package equivalence', 'highlighted_clean_package_equivalent'),
                 ('Version hashes', 'output_hashes_exist_and_match'),
+                ('Downloadable files match immutable versions', 'downloadable_outputs_match_versions'),
             ):
                 value = checks.get(key)
                 st.write(label + ': ' + ('Passed' if value is True else 'Failed' if value is False else 'Not checked'))

@@ -57,3 +57,33 @@ def test_docx_response_field_mismatch_blocks_verification(tmp_path: Path) -> Non
         item['code'] for item in result.issues
     }
     assert not result.passed
+
+
+def test_response_report_rejects_changed_source_and_disables_release(tmp_path: Path) -> None:
+    from scholarly_revision.services.response_verification_service import response_report_current
+    from scholarly_revision.services.final_release_service import evaluate_final_release
+    from scholarly_revision.services.gap_analysis_service import write_json
+    root = make_ready_phase7_project(tmp_path)
+    report = read_json(root / 'audit' / 'response_verification_report.json')
+    assert response_report_current(root, report)
+    plan_path = root / 'working' / 'revision_plan.json'
+    plan = read_json(plan_path)
+    plan['synthetic_note'] = 'Changed after verification.'
+    write_json(plan_path, plan)
+    assert not response_report_current(root, report)
+    assert not evaluate_final_release(root).release_permitted
+    result = verify_response_package(root, response_letter=root / 'outputs' / 'Response_to_Reviewers.docx')
+    assert not result.passed
+    assert 'STALE_RESPONSE_SOURCES' in {issue['code'] for issue in result.issues}
+
+
+def test_response_report_rejects_changed_downloadable_docx(tmp_path: Path) -> None:
+    from scholarly_revision.services.response_verification_service import response_report_current
+    root = make_ready_phase7_project(tmp_path)
+    report = read_json(root / 'audit' / 'response_verification_report.json')
+    assert response_report_current(root, report)
+    path = root / 'outputs' / 'Response_to_Reviewers.docx'
+    document = Document(path)
+    document.add_paragraph('Changed synthetic content.')
+    document.save(path)
+    assert not response_report_current(root, report)

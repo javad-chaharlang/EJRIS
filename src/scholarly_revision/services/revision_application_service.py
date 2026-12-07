@@ -339,6 +339,14 @@ def verify_revision_output_package(
         and sha256_file(version_dir / item['file_name']) == item['output_hash']
         for item in output_records
     )
+    aliases = {'highlighted': highlighted, 'clean': clean}
+    checks['downloadable_outputs_match_versions'] = (
+        {item.get('role') for item in output_records} == set(aliases)
+        and len(output_records) == 2
+        and all(not aliases[item['role']].is_symlink()
+                and sha256_file(aliases[item['role']]) == item.get('output_hash')
+                for item in output_records)
+    )
     passed = all(checks.values())
     report = {
         'schema_version': 1,
