@@ -14,6 +14,12 @@ Baseline: `9a80a21e4d4a2245e9cdc4118e515dd87f1fb00f`. Preserve the existing loca
 - Verify provider transmission approval; local storage does not imply offline inference.
 - Add a small extension contract only after existing functionality passes; no new parallel runtime or UI rewrite.
 
+Shared local JSON decisions and audit reports are staged privately in the
+destination directory and replaced atomically only after serialization and
+flush. A failed write leaves an existing record intact, or a new record
+absent. This covers one JSON file at a time, not cross-artifact transactions
+or full power-loss durability.
+
 ## Evidence status
 
 Static audit identified missing current-comment identity/coverage checks at the application and response reuse boundaries. Regression tests are included with the fix. Full CI, UI launch and real-project pilot are not certified by this document. Do not merge on the basis of documentation alone.
