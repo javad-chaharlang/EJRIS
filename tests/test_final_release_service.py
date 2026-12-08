@@ -22,10 +22,7 @@ def test_ready_with_warnings_requires_explicit_approval(tmp_path: Path) -> None:
         finding_id='CONS-W', category='ARTIFACT', severity='MINOR',
         description='Anonymous non-blocking warning.',
     )
-    approved = {
-        'approved': True, 'decision_maker': 'anonymous-author',
-        'decision_timestamp': '2030-01-01T00:00:00Z',
-    }
+    approved = read_json(root / 'audit' / 'final_release_approval.json')
     report = evaluate_final_release(root, [warning], final_approval=approved)
     assert report.readiness.value == 'READY_WITH_WARNINGS'
     assert report.release_permitted
@@ -63,3 +60,19 @@ def test_legacy_qa_report_without_project_snapshot_cannot_release(tmp_path):
     assert not check.passed
     assert check.notes == 'STALE_QA_SOURCE_SNAPSHOT'
     assert not report.release_permitted
+
+
+def test_missing_or_mismatched_artifact_hashes_require_new_approval(tmp_path):
+    root = make_ready_phase7_project(tmp_path)
+    approval = read_json(root / 'audit' / 'final_release_approval.json')
+    legacy = {key: value for key, value in approval.items() if key != 'artifact_sha256'}
+    stale = {**approval, 'artifact_sha256': {**approval['artifact_sha256'],
+                                             'Revision_Master.xlsx': '0' * 64}}
+    for record in (legacy, stale):
+        report = evaluate_final_release(root, final_approval=record)
+        assert not report.final_author_approved
+        assert not report.release_permitted
+        check = next(c for c in report.checklist.checks
+                     if c.category == 'final human release approval recorded')
+        assert check.notes == 'FRESH_ARTIFACT_BOUND_FINAL_APPROVAL_REQUIRED'
+    assert evaluate_final_release(root, final_approval=approval).release_permitted

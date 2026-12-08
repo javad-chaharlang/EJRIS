@@ -142,8 +142,11 @@ def make_ready_phase7_project(tmp_path: Path, *, before_response: Callable[[Path
     import_manual_visual_qa_decisions(
         root, approved_manual_visual_qa_payload(root)
     )
+    from scholarly_revision.services.final_release_service import final_release_artifact_hashes
     write_json(root / 'audit' / 'final_release_approval.json', {
         'approved': True,
+        'decision': 'APPROVE',
+        'artifact_sha256': final_release_artifact_hashes(root),
         'decision_maker': 'anonymous-author',
         'decision_timestamp': '2030-01-01T00:00:00Z',
         'scope': 'anonymous synthetic release fixture',

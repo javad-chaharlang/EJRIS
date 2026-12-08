@@ -37,3 +37,54 @@ def test_release_package_versions_are_immutable_siblings(tmp_path: Path) -> None
     second = build_release_package(root, 'release_v002')
     assert first.package_path != second.package_path
     assert first.package_path.is_dir() and second.package_path.is_dir()
+
+
+def test_stale_ready_report_cannot_package_changed_workbook(tmp_path):
+    root = make_ready_phase7_project(tmp_path)
+    workbook = root / 'outputs' / 'Revision_Master.xlsx'
+    workbook.write_bytes(workbook.read_bytes() + b'synthetic changed bytes')
+    with pytest.raises(ValueError, match='fresh artifact-bound author approval'):
+        build_release_package(root, 'release_v001')
+    assert not (root / 'Submission_Package' / 'release_v001').exists()
+
+
+def test_unreviewed_qa_alternates_are_excluded(tmp_path):
+    root = make_ready_phase7_project(tmp_path)
+    (root / 'outputs' / 'Final_QA_Report.docx').write_bytes(b'unreviewed synthetic file')
+    (root / 'outputs' / 'Final_QA_Report.xlsx').write_bytes(b'unreviewed synthetic file')
+    result = build_release_package(root, 'release_v001')
+    assert not (result.package_path / 'Final_QA_Report.docx').exists()
+    assert (result.package_path / 'Final_QA_Report.xlsx').read_bytes() == (
+        root / 'outputs' / 'Scientific_QA_Report.xlsx'
+    ).read_bytes()
+
+
+def test_copy_time_change_does_not_leave_partial_release(tmp_path, monkeypatch):
+    import shutil
+    root = make_ready_phase7_project(tmp_path)
+    original = shutil.copy2
+
+    def copy_changed(source, target):
+        if source.name == 'Revision_Master.xlsx':
+            source.write_bytes(source.read_bytes() + b'synthetic copy-time change')
+        return original(source, target)
+
+    monkeypatch.setattr(shutil, 'copy2', copy_changed)
+    with pytest.raises(ValueError, match='changed during copy'):
+        build_release_package(root, 'release_v001')
+    assert not (root / 'Submission_Package' / 'release_v001').exists()
+
+
+def test_refreshed_approval_is_not_a_substitute_for_fresh_consistency_report(tmp_path):
+    from scholarly_revision.services.final_release_service import final_release_artifact_hashes
+    from scholarly_revision.services.gap_analysis_service import read_json, write_json
+    root = make_ready_phase7_project(tmp_path)
+    workbook = root / 'outputs' / 'Revision_Master.xlsx'
+    workbook.write_bytes(workbook.read_bytes() + b'synthetic changed bytes')
+    approval_path = root / 'audit' / 'final_release_approval.json'
+    approval = read_json(approval_path)
+    approval['artifact_sha256'] = final_release_artifact_hashes(root)
+    write_json(approval_path, approval)
+    with pytest.raises(ValueError, match='report is stale'):
+        build_release_package(root, 'release_v001')
+    assert not (root / 'Submission_Package' / 'release_v001').exists()

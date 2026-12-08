@@ -137,3 +137,16 @@ internal prompts, temporary files, and synthetic fixtures are excluded.
 After any correction, regenerate affected outputs, repeat response verification,
 rerun scientific QA and consistency checks, repeat visual inspection, and obtain
 new final approval before building a new immutable release version.
+
+
+### Current final release approval
+
+A release approval must name the decision maker and bind the exact SHA-256
+hashes of the five visually reviewed deliverables. Legacy approvals without
+hashes or approvals for changed files no longer permit packaging. The author
+must inspect changed deliverables and record fresh approval in Final Release.
+The package includes only the reviewed `Scientific_QA_Report.xlsx` as
+`Final_QA_Report.xlsx`; alternate operator files cannot substitute for it.
+Packaging rechecks the approved hashes against the copied bytes and removes
+the incomplete package on mismatch. These checks do not certify that a human
+actually inspected the pages or authorize submission to a journal.

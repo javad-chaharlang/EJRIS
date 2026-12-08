@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import shutil
+from hashlib import sha256
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -11,7 +12,8 @@ from scholarly_revision.models.release import (
     FinalReleaseReport, ReleaseArtifact, ReleaseManifest,
 )
 from scholarly_revision.models.scientific_audit import FinalReleaseReadiness
-from scholarly_revision.services.gap_analysis_service import read_json, write_json
+from scholarly_revision.services.final_release_service import current_final_release_approval
+from scholarly_revision.services.gap_analysis_service import write_json
 from scholarly_revision.services.project_workspace import sha256_file
 
 
@@ -31,25 +33,14 @@ _BASE_ARTIFACTS = (
 )
 
 
-def _qa_artifact(outputs: Path) -> tuple[str, Path, str] | None:
-    for source_name, release_name in (
-        ('Final_QA_Report.docx', 'Final_QA_Report.docx'),
-        ('Final_QA_Report.xlsx', 'Final_QA_Report.xlsx'),
-        ('Scientific_QA_Report.xlsx', 'Final_QA_Report.xlsx'),
-    ):
-        source = outputs / source_name
-        if source.is_file():
-            return 'final_qa_report', source, release_name
-    return None
-
-
 def build_release_package(
     project_root: str | Path,
     release_name: str,
 ) -> ReleasePackageResult:
     root = Path(project_root).expanduser().resolve()
     report_path = root / 'outputs' / 'Final_Release_Report.json'
-    report = FinalReleaseReport.model_validate(read_json(report_path))
+    report_bytes = report_path.read_bytes()
+    report = FinalReleaseReport.model_validate_json(report_bytes)
     allowed = report.readiness is FinalReleaseReadiness.READY or (
         report.readiness is FinalReleaseReadiness.READY_WITH_WARNINGS
         and report.final_author_approved
@@ -58,6 +49,13 @@ def build_release_package(
         raise ValueError(
             'release package requires READY or explicitly author-approved READY_WITH_WARNINGS'
         )
+    approval, approved = current_final_release_approval(root)
+    if not approved:
+        raise ValueError('release package requires fresh artifact-bound author approval')
+    approved_hashes = approval['artifact_sha256']
+    if approved_hashes != report.approved_artifact_sha256:
+        raise ValueError('release report is stale; rerun final consistency checks')
+    report_hash = sha256(report_bytes).hexdigest()
     ReleaseManifest(
         release_name=release_name, created_at=datetime.now(UTC),
         readiness=report.readiness,
@@ -71,10 +69,9 @@ def build_release_package(
         (role, outputs / source_name, release_file)
         for role, source_name, release_file in _BASE_ARTIFACTS
     ]
-    qa = _qa_artifact(outputs)
-    if qa is None:
-        raise FileNotFoundError('approved final QA report is missing')
-    candidates.append(qa)
+    candidates.append((
+        'final_qa_report', outputs / 'Scientific_QA_Report.xlsx', 'Final_QA_Report.xlsx',
+    ))
     missing = [path.name for _, path, _ in candidates if not path.is_file()]
     if missing:
         raise FileNotFoundError('release artifacts are missing: ' + ', '.join(missing))
@@ -85,11 +82,15 @@ def build_release_package(
         for role, source, release_file in candidates:
             target = destination / release_file
             shutil.copy2(source, target)
+            digest = sha256_file(target)
+            expected = report_hash if role == 'final_release_report' else approved_hashes[source.name]
+            if digest != expected:
+                raise ValueError(f'release artifact changed during copy: {source.name}')
             artifacts.append(ReleaseArtifact(
                 role=role,
                 source_path=source.relative_to(root).as_posix(),
                 release_path=target.relative_to(destination).as_posix(),
-                sha256=sha256_file(target),
+                sha256=digest,
                 size_bytes=target.stat().st_size,
             ))
         manifest = ReleaseManifest(

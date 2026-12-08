@@ -10,7 +10,7 @@ from docx import Document
 from openpyxl import load_workbook
 
 from scholarly_revision.models.release import (
-    ConsistencyFinding, FinalReleaseCheck, FinalReleaseChecklist,
+    MANUAL_VISUAL_QA_ARTIFACTS, ConsistencyFinding, FinalReleaseCheck, FinalReleaseChecklist,
     FinalReleaseReport,
 )
 from scholarly_revision.models.response_package import ResponsePackage, ResponseStatus
@@ -19,6 +19,7 @@ from scholarly_revision.models.scientific_audit import (
 )
 from scholarly_revision.services.config_loader import load_project_manifest
 from scholarly_revision.services.gap_analysis_service import read_json, write_json
+from scholarly_revision.services.project_workspace import sha256_file
 from scholarly_revision.services.manual_visual_qa_service import (
     evaluate_manual_visual_qa,
 )
@@ -61,6 +62,33 @@ def _approval(root: Path, explicit: dict[str, Any] | None) -> dict[str, Any]:
     return read_json(path) if path.is_file() else {}
 
 
+def final_release_artifact_hashes(root: Path) -> dict[str, str]:
+    """Hash exactly the five author-reviewed, canonical output files."""
+    return {
+        name: sha256_file(root / 'outputs' / name)
+        for name in MANUAL_VISUAL_QA_ARTIFACTS
+    }
+
+
+def current_final_release_approval(
+    root: Path, explicit: dict[str, Any] | None = None,
+) -> tuple[dict[str, Any], bool]:
+    approval = _approval(root, explicit)
+    if not isinstance(approval, dict):
+        return {}, False
+    if not (
+        approval.get('approved') is True
+        and approval.get('decision') == 'APPROVE'
+        and str(approval.get('decision_maker') or '').strip()
+        and str(approval.get('decision_timestamp') or '').strip()
+    ):
+        return approval, False
+    try:
+        return approval, approval.get('artifact_sha256') == final_release_artifact_hashes(root)
+    except OSError:
+        return approval, False
+
+
 def _check(category: str, passed: bool, *evidence: str, notes: str | None = None) -> FinalReleaseCheck:
     return FinalReleaseCheck(
         category=category, passed=passed, evidence=list(evidence), notes=notes
@@ -96,7 +124,7 @@ def evaluate_final_release(
     consistency = [ConsistencyFinding.model_validate(item) for item in findings]
     qa = sources['qa']
     qa_current = qa_report_current(root, qa)
-    approval = _approval(root, final_approval)
+    approval, approved = current_final_release_approval(root, final_approval)
     agent_settings_path = root / 'config' / 'agent_settings.json'
     agent_settings = read_json(agent_settings_path) if agent_settings_path.is_file() else {}
     pilot_mode = agent_settings.get('pilot_mode') is True
@@ -108,7 +136,6 @@ def evaluate_final_release(
         and bool(pilot_checks.get('decision_maker'))
         and bool(pilot_checks.get('decision_timestamp'))
     )
-    approved = approval.get('approved') is True or approval.get('decision') == 'APPROVE'
     approver = approval.get('decision_maker') or approval.get('approved_by')
     approved_at = approval.get('decision_timestamp') or approval.get('approved_at')
     highlighted = root / 'outputs' / 'Revised_Manuscript_Highlighted.docx'
@@ -238,7 +265,10 @@ def evaluate_final_release(
             str(visual_evaluation.record_path),
             notes=None if visual_complete else 'MANUAL_VISUAL_QA_REQUIRED',
         ),
-        _check(RELEASE_CHECK_CATEGORIES[19], approved),
+        _check(
+            RELEASE_CHECK_CATEGORIES[19], approved,
+            notes=None if approved else 'FRESH_ARTIFACT_BOUND_FINAL_APPROVAL_REQUIRED',
+        ),
         _check(RELEASE_CHECK_CATEGORIES[20], pilot_approved),
     ]
     prohibited_failures = {
@@ -289,6 +319,7 @@ def evaluate_final_release(
         blocker_reasons=list(dict.fromkeys(blocker_reasons)),
         warning_reasons=list(dict.fromkeys(warning_reasons)),
         final_author_approved=approved,
+        approved_artifact_sha256=approval["artifact_sha256"] if approved else {},
         final_approval_by=str(approver) if approved and approver else None,
         final_approval_at=approved_at if approved else None,
         release_permitted=(
