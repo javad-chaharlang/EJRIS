@@ -594,3 +594,44 @@ def test_memory_selection_is_bounded_and_project_local(project):
     with pytest.raises(ValueError, match='12000'):
         service.prepare_context(task.task_id, memory_revisions={long: 1})
     assert service.registry.load_context(task.task_id) == original
+
+
+@pytest.mark.parametrize('fa,label', [(False, 'Select note revisions'), (True, 'انتخاب نسخه یادداشت')])
+def test_agent_monitor_unapplied_memory_selection_blocks_transmission(project, fa, label):
+    from streamlit.testing.v1 import AppTest
+    from scholarly_revision.services.project_memory_service import ProjectMemoryStore
+    store = ProjectMemoryStore(project)
+    note = store.create(kind='METHOD_NOTE', title='Anonymous note', body='Synthetic observation',
+                        actor='Synthetic Author')
+    service, task, _, _ = _prepared_gap(project)
+    context = service.prepare_context(task.task_id, memory_revisions={note: 1})
+    app = AppTest.from_string(
+        'from scholarly_revision.ui.pages.agent_tasks_v9 import render\n'
+        f'render(None, {str(project)!r}, "Synthetic Author")',
+    )
+    app.session_state['ui_language'] = 'fa' if fa else 'en'
+    app.session_state[f'show_context_{task.task_id}'] = True
+    app.run(timeout=20)
+    assert not app.exception
+    notes = next(widget for widget in app.multiselect if widget.label == label)
+    assert len(notes.value) == 1
+    selected_option = notes.value[0]
+    consent = next(widget for widget in app.checkbox if 'approve transmitting' in widget.label)
+    consent.check().run()
+    approve = lambda: app.button(key=f'approve_transmission_{task.task_id}')
+    run = lambda: app.button(key=f'run_codex_{task.task_id}')
+    assert not approve().disabled
+    app.multiselect(key=notes.key).set_value([]).run()
+    assert approve().disabled
+    assert service.registry.load_context(task.task_id) == context
+    app.multiselect(key=notes.key).set_value([selected_option]).run()
+    assert not approve().disabled
+
+    service.transmission_decision(task.task_id, TransmissionDecision.APPROVE_TRANSMISSION,
+                                  actor='Synthetic Author')
+    app.run(timeout=20)
+    assert not app.exception
+    assert not run().disabled
+    app.multiselect(key=notes.key).set_value([]).run()
+    assert run().disabled
+    assert service.registry.load_context(task.task_id) == context

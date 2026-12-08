@@ -210,3 +210,47 @@ def test_browser_revision_studio_review_snapshot(studio, tmp_path):
                 page.screenshot(path=str(folder / 'revision-studio.png'), full_page=True, animations='disabled')
         finally:
             browser.close()
+
+
+def test_browser_memory_selection_requires_reprepare(studio):
+    from scholarly_revision.models.agent_task import AgentTaskType
+    from scholarly_revision.services.agent_task_service import AgentTaskService
+    from scholarly_revision.services.project_memory_service import ProjectMemoryStore
+
+    url, workspace = studio
+    project, = [p for p in workspace.iterdir() if (p / 'config' / 'project_manifest.yaml').is_file()]
+    memory = ProjectMemoryStore(project)
+    note = memory.create(kind='METHOD_NOTE', title='Synthetic workflow note',
+                         body='This synthetic note is not evidence.', actor='Synthetic Author')
+    service = AgentTaskService(project)
+    task = service.create_task(task_type=AgentTaskType.GENERAL_RESEARCH_NOTE,
+                               purpose='Synthetic UI approval check', created_by='Synthetic Author')
+    service.prepare_context(task.task_id, memory_revisions={note: 1})
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(headless=True)
+        try:
+            page = browser.new_page(viewport={'width': 1280, 'height': 850})
+            page.goto(url)
+            field = page.get_by_test_id('stSidebar').get_by_role('textbox', name='Workspace root')
+            field.fill(str(workspace), timeout=30000)
+            field.press('Tab')
+            expect(page.get_by_text('Anonymous synthetic manuscript', exact=True).first).to_be_visible(timeout=30000)
+            actor = page.get_by_test_id('stSidebar').get_by_role('textbox', name='Decision maker')
+            actor.fill('Synthetic Author')
+            actor.press('Tab')
+            page.get_by_role('button', name='System', exact=True).click(timeout=15000)
+            page.get_by_text('Agent Tasks', exact=True).click(timeout=10000)
+            page.get_by_role('button', name='Review Context', exact=False).click(timeout=15000)
+            page.get_by_text('I reviewed the exact context and approve transmitting it to Codex.', exact=True).click()
+            approve = page.get_by_role('button', name='Approve Transmission', exact=False)
+            expect(approve).to_be_enabled()
+            page.get_by_text('Optional project memory', exact=True).click()
+            memory_input = page.get_by_test_id('stMultiSelect').filter(has_text='Select note revisions').get_by_role('combobox')
+            memory_input.focus()
+            memory_input.press('Backspace')
+            expect(page.get_by_text('Memory selection differs from the prepared context.', exact=False)).to_be_visible()
+            expect(approve).to_be_disabled()
+            expect(page.get_by_test_id('stException')).to_have_count(0)
+            assert service.registry.load_task(task.task_id).transmission_decision is None
+        finally:
+            browser.close()

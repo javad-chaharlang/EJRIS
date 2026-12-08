@@ -266,7 +266,16 @@ def render(orchestrator, project_root, actor) -> None:
                                     disabled=task.status not in {AgentTaskStatus.CREATED, AgentTaskStatus.WAITING_FOR_TRANSMISSION_APPROVAL, AgentTaskStatus.CONTEXT_READY})
             selected_memory = {options[key]['memory_id']: options[key]['version']
                                for key in chosen if key in options}
-            st.caption('Maximum 3 notes / 12,000 characters. Reprepare and review to change selection.')
+            st.caption(
+                'حداکثر ۳ یادداشت و ۱۲٬۰۰۰ نویسه. پس از تغییر انتخاب، زمینه را دوباره آماده و بازبینی کنید.'
+                if fa else 'Maximum 3 notes / 12,000 characters. Reprepare and review to change selection.'
+            )
+        memory_selection_dirty = context is not None and set(selected_memory.items()) != prior
+        if memory_selection_dirty:
+            st.warning(
+                'انتخاب یادداشت‌ها با زمینهٔ بررسی‌شده فرق دارد. پیش از تأیید یا اجرا، زمینه را دوباره آماده و بازبینی کنید.'
+                if fa else 'Memory selection differs from the prepared context. Prepare and review it again before approval or execution.'
+            )
         with st.container(horizontal=True):
             if st.button(
                 'Prepare Context', icon=':material/package_2:',
@@ -377,6 +386,7 @@ def render(orchestrator, project_root, actor) -> None:
                         task.status is not AgentTaskStatus.WAITING_FOR_TRANSMISSION_APPROVAL
                         or not confirmed or not actor.strip()
                         or context_hash != task.context_manifest_sha256 or not memory_current
+                        or memory_selection_dirty
                     ),
                     key=f'approve_transmission_{task_id}',
                 ):
@@ -407,7 +417,8 @@ def render(orchestrator, project_root, actor) -> None:
         if st.button(
             'Run with Codex', icon=':material/play_arrow:', type='primary',
             disabled=(task.status is not AgentTaskStatus.CONTEXT_READY or not context_hash
-                      or context_hash != task.context_manifest_sha256 or not memory_current),
+                      or context_hash != task.context_manifest_sha256 or not memory_current
+                      or memory_selection_dirty),
             key=f'run_codex_{task_id}',
         ):
             try:
