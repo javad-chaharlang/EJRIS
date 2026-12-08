@@ -49,11 +49,11 @@ def running_studio(runtime_path):
     wizard_temp.mkdir()
     env = {**os.environ, 'TMPDIR': str(wizard_temp), 'TEMP': str(wizard_temp), 'TMP': str(wizard_temp)}
     with log_path.open('w', encoding='utf-8') as log:
-        proc = subprocess.Popen([sys.executable, '-m', 'streamlit', 'run',
-            str(ROOT / 'src/scholarly_revision/ui/studio_app.py'),
-            '--server.address', '127.0.0.1', '--server.port', str(port),
-            '--server.headless', 'true', '--browser.gatherUsageStats', 'false'],
-            cwd=ROOT, env=env, stdout=log, stderr=subprocess.STDOUT)
+        proc = subprocess.Popen(
+            [sys.executable, str(ROOT / 'scripts' / 'run_app.py'), '--headless', '--port', str(port)],
+            cwd=ROOT, env=env, stdout=log, stderr=subprocess.STDOUT,
+        )
+        started = False
         try:
             for _ in range(120):
                 if proc.poll() is not None:
@@ -66,6 +66,8 @@ def running_studio(runtime_path):
                     time.sleep(0.25)
             else:
                 pytest.fail('Streamlit startup failed: ' + log_path.read_text(encoding='utf-8'))
+            assert f'Local URL: http://localhost:{port}' in log_path.read_text(encoding='utf-8')
+            started = True
             yield url
         finally:
             proc.terminate()
@@ -74,6 +76,9 @@ def running_studio(runtime_path):
             except subprocess.TimeoutExpired:
                 proc.kill()
                 proc.wait()
+            if started and os.name == 'posix':
+                with pytest.raises(OSError):
+                    urlopen(url + '/_stcore/health', timeout=1)
 
 
 def test_browser_workspace_language_and_restart(studio):

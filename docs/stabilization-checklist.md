@@ -4,6 +4,7 @@ Baseline: `9a80a21e4d4a2245e9cdc4118e515dd87f1fb00f`. Preserve the existing loca
 
 ## Required checks before integration
 
+- Exercise the documented `python scripts/run_app.py --headless` launch path in browser CI, including confirming a stop leaves no server listening on POSIX.
 - Run the full synthetic test suite with `python -m pip install -e '.[dev]'` then `python -m pytest`.
 - Check exact comment coverage and hash binding before applying changes or reusing approved responses; test missing, duplicate and modified comments.
 - Verify exact-text decisions, shared-reviewer approval, original manuscript hashes, marked/clean equivalence, highlight policy, workbook consistency, response evidence and release blockers.

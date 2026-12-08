@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -29,7 +30,11 @@ def main(argv: list[str] | None = None) -> int:
     arguments = parser.parse_args(argv)
     url = f'http://localhost:{arguments.port}'
     print(f'Local URL: {url}', flush=True)
-    return subprocess.call(build_command(port=arguments.port, headless=arguments.headless))
+    command = build_command(port=arguments.port, headless=arguments.headless)
+    if os.name == 'posix':
+        # Preserve the launcher PID so terminate/stop signals reach Streamlit.
+        os.execv(sys.executable, command)
+    return subprocess.call(command)
 
 
 if __name__ == '__main__':
