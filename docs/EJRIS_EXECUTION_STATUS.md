@@ -81,3 +81,10 @@ The exact approved concept image is now present in main and development, pinned 
 ### Response integrity fixture correction
 
 [CI at b5a0b58](https://github.com/javad-chaharlang/EJRIS/actions/runs/47894328334): 289 passed and one failed on both Python versions; three Chromium tests passed; 51 commits / 595 path-object pairs / zero history findings. Failure: the evidence test attempted a second generation of the existing response DOCX, correctly refused by the no-overwrite guard. Introduce optional synthetic fixture setup before initial response generation; verify evidence-byte mutation also prevents release. Add a separate no-overwrite regression that checks letter, package and verification report bytes remain unchanged. Production guard unchanged. Explicit versioned regeneration/recovery of stale responses remains a workflow requirement. New CI pending.
+
+
+## M0 / L7 / P09 — atomic project-manifest publication
+
+Baseline [4237f8c](https://github.com/javad-chaharlang/EJRIS/commit/4237f8c73e78715f9d7e957c05119275fba30c88): both [push CI](https://github.com/javad-chaharlang/EJRIS/actions/runs/47905713844) and [PR CI](https://github.com/javad-chaharlang/EJRIS/actions/runs/47905797666) passed; logs confirm 291 Python tests per version and three Chromium tests per run, history scan 51/52 commits, 598 unique path/object pairs, zero findings. No confidentiality certification is implied.
+
+The YAML writer previously truncated an existing manifest before serialization. Publish via a private same-directory temporary file, flush/fsync, then atomic replacement; refuse a symlink destination and remove temporary files on handled failure. Regression tests inject partial serialization, fsync and replacement failures, check byte preservation and typed reload, and verify retry. UI impact: existing Wizard creation error handling receives the same OSError category; no new controls, approval decisions, or EN/FA strings. This does not prove power-loss durability of directory entries, multi-file transaction recovery, or full visual acceptance. New CI pending. Next: inspect exact new SHA and CI; continue state/audit reconciliation and versioned W11 recovery.
