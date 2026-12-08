@@ -34,6 +34,29 @@ jobs:
       - name: Run synthetic regression tests
         run: python -m pytest -ra
 
+  wheel-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Build and check a fresh non-editable install outside the checkout
+        shell: bash
+        run: |
+          set -euo pipefail
+          smoke_dir="$(mktemp -d)"
+          trap 'rm -rf "$smoke_dir"' EXIT
+          python -m venv "$smoke_dir/venv"
+          smoke_python="$smoke_dir/venv/bin/python"
+          "$smoke_python" -m pip wheel --no-deps --wheel-dir "$smoke_dir/dist" .
+          "$smoke_python" -m pip install "$smoke_dir"/dist/*.whl
+          "$smoke_python" -m pip check
+          cp scripts/smoke_installed_wheel.py "$smoke_dir/"
+          cd "$smoke_dir"
+          env -u PYTHONPATH "$smoke_python" smoke_installed_wheel.py
+
   browser-regression:
     runs-on: ubuntu-latest
     timeout-minutes: 15

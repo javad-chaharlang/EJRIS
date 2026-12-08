@@ -6,6 +6,7 @@ import json
 from collections import Counter
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from importlib.resources import as_file, files
 from pathlib import Path
 from typing import Any
 
@@ -48,7 +49,6 @@ from scholarly_revision.services.revision_drafting_service import load_project_r
 from scholarly_revision.services.revision_text_approval_service import (
     record_revision_text_decision,
 )
-from scholarly_revision.services.scientific_qa_service import load_qa_config
 from scholarly_revision.tools.docx_reader import read_docx
 from scholarly_revision.tools.release_package_builder import (
     ReleasePackageResult, read_verified_release_files,
@@ -624,16 +624,18 @@ class OrchestratorService:
     def run_scientific_qa(self, project_root: str | Path, *, actor: str) -> Any:
         root, states = self._require(project_root, 'run_scientific_qa')
         manifest = load_project_manifest(root / 'config' / 'project_manifest.yaml')
-        result = run_scientific_qa_workflow(
-            project_root=root,
-            highlighted_manuscript=root / 'outputs' / 'Revised_Manuscript_Highlighted.docx',
-            clean_manuscript=root / 'outputs' / 'Revised_Manuscript_Clean.docx',
-            results_registry=(root / 'input' / manifest.input_files.result_registry)
-            if manifest.input_files.result_registry else None,
-            reference_registry=(root / 'input' / manifest.input_files.reference_registry)
-            if manifest.input_files.reference_registry else None,
-            config_path=Path(__file__).resolve().parents[3] / 'templates' / 'scientific_qa_config.yaml',
-        )
+        resource = files('scholarly_revision').joinpath('scientific_qa_config.yaml')
+        with as_file(resource) as config_path:
+            result = run_scientific_qa_workflow(
+                project_root=root,
+                highlighted_manuscript=root / 'outputs' / 'Revised_Manuscript_Highlighted.docx',
+                clean_manuscript=root / 'outputs' / 'Revised_Manuscript_Clean.docx',
+                results_registry=(root / 'input' / manifest.input_files.result_registry)
+                if manifest.input_files.result_registry else None,
+                reference_registry=(root / 'input' / manifest.input_files.reference_registry)
+                if manifest.input_files.reference_registry else None,
+                config_path=config_path,
+            )
         if result.report.blocker_count:
             state = states.block(
                 [f'{result.report.blocker_count} unresolved scientific QA blocker(s)'],
