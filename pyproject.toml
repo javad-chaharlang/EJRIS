@@ -16,6 +16,9 @@ dependencies = [
     'streamlit>=1.57,<2',
 ]
 
+[project.scripts]
+ejris-studio = 'scholarly_revision.launcher:main'
+
 [project.optional-dependencies]
 dev = [
     'pytest>=8,<10',

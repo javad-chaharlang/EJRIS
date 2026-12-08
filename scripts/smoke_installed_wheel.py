@@ -1,9 +1,16 @@
 """Offline smoke of documented install artifacts; no checkout, AI, or real inputs."""
+import argparse
+import os
 import shutil
+import socket
+import subprocess
+import sysconfig
+import time
 import sys
 from importlib.resources import files
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from urllib.request import urlopen
 
 from docx import Document
 
@@ -13,7 +20,75 @@ from scholarly_revision.services.orchestrator_service import NewProjectRequest, 
 from scholarly_revision.services.project_state_service import ProjectStateService
 
 
+def smoke_studio(workspace: Path, *, browser: bool) -> None:
+    command = shutil.which('ejris-studio', path=sysconfig.get_path('scripts'))
+    assert command, 'installed ejris-studio console entrypoint is missing'
+    with socket.socket() as reserved:
+        reserved.bind(('127.0.0.1', 0))
+        port = reserved.getsockname()[1]
+    url = f'http://127.0.0.1:{port}'
+    log = workspace.parent / 'studio.log'
+    with log.open('w', encoding='utf-8') as output:
+        proc = subprocess.Popen([command, '--headless', '--port', str(port)],
+                                cwd=workspace.parent, stdout=output,
+                                stderr=subprocess.STDOUT)
+        try:
+            for _ in range(120):
+                if proc.poll() is not None:
+                    raise AssertionError(log.read_text(encoding='utf-8'))
+                try:
+                    with urlopen(url + '/_stcore/health', timeout=1) as response:
+                        if response.status == 200:
+                            break
+                except OSError:
+                    time.sleep(0.25)
+            else:
+                raise AssertionError('installed Studio did not start: ' + log.read_text(encoding='utf-8'))
+            assert f'Local URL: http://localhost:{port}' in log.read_text(encoding='utf-8')
+            if browser:
+                smoke_browser(url, workspace, port)
+        finally:
+            if proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait()
+        if os.name == 'posix':
+            try:
+                with urlopen(url + '/_stcore/health', timeout=1):
+                    raise AssertionError('installed Studio kept listening after stop')
+            except OSError:
+                pass
+
+
+def smoke_browser(url: str, workspace: Path, port: int) -> None:
+    from playwright.sync_api import expect, sync_playwright
+
+    with sync_playwright() as pw:
+        chromium = pw.chromium.launch(headless=True)
+        try:
+            page = chromium.new_page()
+            # Keep the anonymous rehearsal on loopback only.
+            page.route('**/*', lambda route: (
+                route.continue_() if route.request.url.startswith(f'http://127.0.0.1:{port}/')
+                else route.abort()
+            ))
+            page.goto(url)
+            field = page.get_by_test_id('stSidebar').get_by_role('textbox', name='Workspace root')
+            field.fill(str(workspace), timeout=30000)
+            field.press('Tab')
+            expect(page.get_by_text('Anonymous fixture', exact=True).first).to_be_visible(timeout=30000)
+            expect(page.get_by_test_id('stException')).to_have_count(0)
+        finally:
+            chromium.close()
+
+
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--browser', action='store_true', help='Also inspect the installed dashboard with Chromium.')
+    args = parser.parse_args()
     packaged = Path(scholarly_revision.__file__).resolve()
     assert packaged.is_relative_to(Path(sys.prefix).resolve()), packaged
     for name in ('skill_manifest.json', 'domain_packs.json'):
@@ -63,7 +138,8 @@ def main():
             issue.category == 'TERMINOLOGY' and any('adaptive method' in evidence for evidence in issue.evidence)
             for issue in result.report.issues
         )
-    print('Installed EJRIS wheel: local synthetic intake and configured scientific QA passed.')
+        smoke_studio(workspace, browser=args.browser)
+    print('Installed EJRIS wheel: local synthetic intake, configured QA, and Studio launch/stop passed.')
 
 
 if __name__ == '__main__':
