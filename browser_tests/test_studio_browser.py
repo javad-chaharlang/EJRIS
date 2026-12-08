@@ -254,3 +254,106 @@ def test_browser_memory_selection_requires_reprepare(studio):
             assert service.registry.load_task(task.task_id).transmission_decision is None
         finally:
             browser.close()
+
+
+
+def test_browser_final_release_requires_acknowledgement_and_exact_confirmation(studio, tmp_path):
+    from scholarly_revision.models.project_state import ProjectState
+    from scholarly_revision.services.gap_analysis_service import read_json
+    from scholarly_revision.services.project_state_service import ProjectStateService
+    from scholarly_revision.workflows.finalization_workflow import run_final_consistency_check
+
+    sys.path.insert(0, str(ROOT / 'tests'))
+    try:
+        from phase7_helpers import make_ready_phase7_project
+    finally:
+        sys.path.pop(0)
+
+    root = make_ready_phase7_project(tmp_path / 'release-case')
+    approval_path = root / 'audit' / 'final_release_approval.json'
+    approval_path.unlink()
+    assert run_final_consistency_check(root).readiness == 'NOT_READY'
+    states = ProjectStateService(root)
+    states.initialize(root.name, actor='anonymous-author')
+    for target in (
+        ProjectState.INTAKE_PENDING, ProjectState.GAP_ANALYSIS_PENDING,
+        ProjectState.PLAN_APPROVAL, ProjectState.REVISION_DRAFTING,
+        ProjectState.TEXT_APPROVAL, ProjectState.REVISION_APPLICATION,
+        ProjectState.SCIENTIFIC_QA, ProjectState.RESPONSE_PREPARATION,
+        ProjectState.VISUAL_QA, ProjectState.READY_FOR_RELEASE,
+    ):
+        states.transition(target, action='synthetic-stage-setup', actor='anonymous-author')
+    service = OrchestratorService(root.parent)
+    service.registry.register(root, ProjectState.READY_FOR_RELEASE, project_id=root.name)
+    with pytest.raises(ValueError, match='named actor and final approver'):
+        service.final_release(
+            root, release_name='release_v001', decision_maker='anonymous-author',
+            confirmation=f'RELEASE {root.name}', actor=' ',
+        )
+    assert not approval_path.exists()
+    assert not (root / 'Submission_Package' / 'release_v001').exists()
+
+    url, _ = studio
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(headless=True)
+        try:
+            page = browser.new_page(viewport={'width': 1280, 'height': 960})
+            page.goto(url)
+            sidebar = page.get_by_test_id('stSidebar')
+            field = sidebar.get_by_role('textbox', name='Workspace root')
+            field.fill(str(root.parent), timeout=30000)
+            field.press('Tab')
+            page.get_by_role('button', name='Resume Current Project', exact=True).click(
+                timeout=30000
+            )
+            submit = page.get_by_role('button', name='Build immutable release', exact=True)
+            acknowledgement = page.get_by_role(
+                'checkbox', name='I approve this exact evaluated artifact set for final release.',
+            )
+            expected = f'RELEASE {root.name}'
+            confirmation = page.get_by_role('textbox', name=f'Type exactly: {expected}')
+            expect(submit).to_be_enabled(timeout=15000)
+            page.get_by_role('textbox', name='Final approver').fill('anonymous-author')
+            confirmation.fill(expected)
+            submit.click()
+            expect(page.get_by_text('Acknowledge the evaluated artifacts before building a release.')).to_be_visible()
+            assert not approval_path.exists()
+
+            acknowledgement.press('Space')
+            expect(acknowledgement).to_be_checked()
+            confirmation.fill('wrong confirmation')
+            submit.click()
+            expect(page.get_by_text(f'Enter the exact confirmation: {expected}')).to_be_visible()
+            assert not approval_path.exists()
+            assert not (root / 'Submission_Package' / 'release_v001').exists()
+
+            approver = page.get_by_role('textbox', name='Final approver')
+            approver.fill('')
+            confirmation.fill(expected)
+            submit.click()
+            expect(page.get_by_text('Enter the final approver’s name.')).to_be_visible()
+            assert not approval_path.exists()
+
+            approver.fill('anonymous-author')
+            submit.click()
+            expect(page.get_by_text('Enter a decision maker in the sidebar before building a release.')).to_be_visible()
+            assert not approval_path.exists()
+            assert not (root / 'Submission_Package' / 'release_v001').exists()
+
+            actor = sidebar.get_by_role('textbox', name='Decision maker')
+            actor.fill('anonymous-author')
+            actor.press('Tab')
+            expect(actor).to_have_value('anonymous-author')
+            submit.click()
+            expect(page.get_by_text('This project has an immutable local release.')).to_be_visible(
+                timeout=30000
+            )
+            page.get_by_text('release_v001', exact=True).click()
+            expect(page.get_by_role('button', name='Download complete ZIP')).to_be_visible()
+            expect(page.get_by_test_id('stException')).to_have_count(0)
+            approval = read_json(approval_path)
+            assert approval['decision_maker'] == 'anonymous-author'
+            assert len(approval['artifact_sha256']) == 5
+            assert (root / 'Submission_Package' / 'release_v001' / 'Release_Manifest.json').is_file()
+        finally:
+            browser.close()

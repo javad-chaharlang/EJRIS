@@ -4,6 +4,7 @@ import zipfile
 from io import BytesIO
 import streamlit as st
 from scholarly_revision.ui.components.studio import banner, download, empty_state, page_header, state_banner
+from scholarly_revision.ui.i18n import t
 from scholarly_revision.ui.project_data import release_report
 from scholarly_revision.ui.state import redact_exception
 
@@ -31,17 +32,29 @@ def render(orchestrator, project_root, actor) -> None:
     if blockers: banner('blocker', '\n'.join(blockers))
     if warnings: banner('warning', '\n'.join(warnings))
     allowed = orchestrator.available_actions(root); project_id = root.name
-    with st.form('release_v9', border=True):
+    expected = f'RELEASE {project_id}'
+    with st.form(f'release_v9_{project_id}', border=True):
         release_name = st.text_input('Immutable release name', value='release_v001')
         maker = st.text_input('Final approver', value=actor)
-        confirmation = st.text_input(f'Type exactly: RELEASE {project_id}')
+        confirmation = st.text_input(f'Type exactly: {expected}')
         acknowledged = st.checkbox('I approve this exact evaluated artifact set for final release.')
-        submitted = st.form_submit_button('Build immutable release', type='primary',
-            disabled=not allowed['final_release'] or not acknowledged or confirmation != f'RELEASE {project_id}')
-    if submitted:
+        # Streamlit form updates arrive only on submit. Gate project state
+        # here, then validate the actual submitted values before any mutation.
+        submitted = st.form_submit_button(
+            'Build immutable release', type='primary', disabled=not allowed['final_release'],
+        )
+    if submitted and not acknowledged:
+        st.error(t('release_ack_required', st.session_state))
+    elif submitted and confirmation != expected:
+        st.error(t('release_confirmation_required', st.session_state).format(expected=expected))
+    elif submitted and not maker.strip():
+        st.error(t('release_approver_required', st.session_state))
+    elif submitted and not actor.strip():
+        st.error(t('release_actor_required', st.session_state))
+    elif submitted:
         try:
             with st.status('Revalidating gates and building immutable package...', expanded=True):
-                orchestrator.final_release(root, release_name=release_name, decision_maker=maker,
+                orchestrator.final_release(root, release_name=release_name, decision_maker=maker.strip(),
                                            confirmation=confirmation, actor=actor)
             st.success('Immutable release created.'); st.rerun()
         except Exception as exc: st.error(redact_exception(exc))

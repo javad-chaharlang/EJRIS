@@ -733,6 +733,10 @@ class OrchestratorService:
         decision_maker: str, confirmation: str, actor: str,
     ) -> Any:
         root, states = self._require(project_root, 'final_release')
+        actor = actor.strip()
+        decision_maker = decision_maker.strip()
+        if not actor or not decision_maker:
+            raise ValueError('final release requires a named actor and final approver')
         state = states.load()
         expected = f'RELEASE {state.project_id}'
         if confirmation != expected:
