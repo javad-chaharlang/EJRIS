@@ -405,3 +405,60 @@ def test_tampered_queued_artifacts_never_reach_provider(project, monkeypatch, na
     monkeypatch.setattr(worker, 'detect_codex_capabilities', forbidden)
     assert worker.AgentWorkerService(project)._execute(task.task_id, run.run_id) == 2
     assert service.registry.load_run(run.run_id).failure_code == 'SOURCE_HASH_MISMATCH'
+
+
+@pytest.mark.parametrize('outcome', ['valid', 'invalid', 'timeout', 'cancelled'])
+def test_model_provider_port_runs_full_local_validation(project, monkeypatch, outcome):
+    from ejris.core import ModelProvider, MockProvider
+    from scholarly_revision.services import agent_worker_service as worker
+    service, task, _, comment = _prepared_gap(project)
+    payload = {'assessments': [{
+        'comment_id': comment['comment_id'], 'original_comment': comment['original_comment'],
+        'coverage_status': 'NOT_ADDRESSED', 'interpretation': 'Synthetic evidence is absent.',
+    }]}
+    provider = MockProvider(json.dumps(payload) if outcome != 'invalid' else 'malformed fixture',
+                            timed_out=outcome == 'timeout')
+    assert isinstance(provider, ModelProvider)
+    def forbidden(*args, **kwargs):
+        pytest.fail('offline provider must never detect Codex')
+    monkeypatch.setattr(worker, 'detect_codex_capabilities', forbidden)
+    executor = worker.AgentWorkerService(project, provider=provider)
+    with pytest.raises(ValueError, match='queued task'):
+        executor.run(task.task_id)
+    assert provider.calls == 0
+    service.transmission_decision(task.task_id, TransmissionDecision.APPROVE_TRANSMISSION,
+                                  actor='Synthetic Author')
+    run = service.queue(task.task_id, actor='Synthetic Author')
+    if outcome == 'cancelled':
+        service.cancel(task.task_id, actor='Synthetic Author')
+    result = executor.run(task.task_id)
+    saved = service.registry.load_run(run.run_id)
+    receipt = json.loads((service.registry.run_dir(run.run_id) / 'provider_receipt.json').read_text())
+    assert receipt['provider_id'] == 'mock' and receipt['synthetic'] is True
+    assert receipt['external'] is False and receipt['prompt_sha256'] == run.prompt_sha256
+    assert saved.codex_version is None and saved.codex_pid is None
+    assert provider.calls == 1
+    if outcome == 'valid':
+        assert result == 0
+        assert saved.status is AgentRunStatus.AUTHOR_REVIEW
+        assert saved.validation_passed is True
+        assert saved.author_decision is None
+        with pytest.raises(PermissionError, match='explicit'):
+            service.mark_imported(task.task_id, actor='Synthetic Author')
+    else:
+        assert result == 2
+        assert saved.status is (AgentRunStatus.CANCELLED if outcome == 'cancelled' else AgentRunStatus.FAILED)
+        assert saved.validation_passed is False
+        assert saved.failure_code == {'invalid': 'MALFORMED_OUTPUT', 'timeout': 'TASK_TIMEOUT', 'cancelled': 'USER_CANCELLED'}[outcome]
+
+
+def test_injected_provider_never_falls_back_to_background_codex(project):
+    from ejris.core import MockProvider
+    from scholarly_revision.services.agent_worker_service import AgentWorkerService
+    service, task, _, _ = _prepared_gap(project)
+    service.transmission_decision(task.task_id, TransmissionDecision.APPROVE_TRANSMISSION,
+                                  actor='Synthetic Author')
+    service.queue(task.task_id, actor='Synthetic Author')
+    with pytest.raises(ValueError, match='no background fallback'):
+        AgentWorkerService(project, provider=MockProvider('{}')).start_background(task.task_id)
+    assert service.registry.load_task(task.task_id).status is AgentTaskStatus.QUEUED

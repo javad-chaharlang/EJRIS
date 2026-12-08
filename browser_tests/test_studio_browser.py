@@ -131,30 +131,40 @@ def test_browser_modern_wizard_required_inputs(studio):
                 field = page.get_by_role('textbox', name=label, exact=True)
                 field.fill(value)
                 field.press('Tab')
-            next_button = page.get_by_role('button', name='Continue', exact=True)
-            expect(next_button).to_be_enabled(timeout=30000)
+            next_button = page.locator('.st-key-wizard_next_1 button:enabled').and_(
+                page.get_by_role('button', name='Continue', exact=True))
+            expect(next_button).to_have_count(1, timeout=30000)
             if os.environ.get('EJRIS_UI_SCREENSHOTS'):
                 folder = Path(os.environ['EJRIS_UI_SCREENSHOTS'])
                 folder.mkdir(parents=True, exist_ok=True)
                 page.screenshot(path=str(folder / 'wizard-identity.png'), full_page=True)
             next_button.click()
             expect(page.locator('.ejris-wizard-stage[aria-current="step"]')).to_contain_text('Languages and standards')
-            expect(next_button).to_be_enabled()
+            next_button = page.locator('.st-key-wizard_next_2 button:enabled').and_(
+                page.get_by_role('button', name='Continue', exact=True))
+            expect(next_button).to_have_count(1)
             next_button.click()
             expect(page.locator('.ejris-wizard-stage[aria-current="step"]')).to_contain_text('Required inputs')
-            expect(next_button).to_be_disabled()
+            next_button = page.locator('.st-key-wizard_next_3 button').and_(
+                page.get_by_role('button', name='Continue', exact=True))
+            enabled = next_button.and_(page.locator('button:enabled'))
+            disabled = next_button.and_(page.locator('button:disabled'))
+            expect(disabled).to_have_count(1)
+            expect(enabled).to_have_count(0)
             expect(page.locator('input[type=file]')).to_have_count(2)
             page.locator('input[type=file]').nth(0).set_input_files(str(FIXTURES / 'synthetic_reviewer_comments.docx'))
             expect(page.get_by_text('Filename: synthetic_reviewer_comments.docx', exact=True)).to_be_visible(timeout=30000)
-            expect(next_button).to_be_disabled()
+            expect(disabled).to_have_count(1)
+            expect(enabled).to_have_count(0)
             page.locator('input[type=file]').nth(1).set_input_files(str(FIXTURES / 'synthetic_manuscript.docx'))
             expect(page.get_by_text('Filename: synthetic_manuscript.docx', exact=True)).to_be_visible(timeout=30000)
-            # Streamlit may briefly retain a previous widget during upload reruns.
-            expect(next_button).to_have_count(1, timeout=30000)
-            expect(next_button).to_be_enabled(timeout=30000)
+            # Match the enabled button for this stage, not a transient disabled
+            # copy retained during Streamlit's upload rerun.
+            expect(enabled).to_have_count(1, timeout=30000)
+            expect(disabled).to_have_count(0, timeout=30000)
             if os.environ.get('EJRIS_UI_SCREENSHOTS'):
                 page.screenshot(path=str(folder / 'wizard-inputs.png'), full_page=True)
-            next_button.click()
+            enabled.click()
             expect(page.locator('.ejris-wizard-stage[aria-current="step"]')).to_contain_text('Optional inputs')
             expect(page.get_by_test_id('stException')).to_have_count(0)
         finally:

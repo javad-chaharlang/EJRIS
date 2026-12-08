@@ -10,6 +10,8 @@ import time
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
+from ejris.core.providers import ModelProvider, ProviderError
+from scholarly_revision.services.codex_provider import CodexProvider
 from scholarly_revision.models.agent_run import AgentRunStatus
 from scholarly_revision.models.agent_context import AgentContextManifest
 from scholarly_revision.tools.prompt_package_builder import build_prompt_package
@@ -20,7 +22,7 @@ from scholarly_revision.services.agent_output_validation_service import (
 from scholarly_revision.services.agent_run_registry import AgentRunRegistry, _pid_alive
 from scholarly_revision.services.agent_task_service import load_agent_settings
 from scholarly_revision.services.codex_bridge_service import (
-    CodexBridgeError, CodexBridgeService, classify_codex_failure,
+    CodexBridgeService,
 )
 from scholarly_revision.services.project_state_service import ProjectStateService
 from scholarly_revision.services.project_workspace import sha256_file
@@ -61,7 +63,8 @@ def _global_slot(limit: int, *, stale_after: float = 900):
         path.unlink(missing_ok=True)
 
 class AgentWorkerService:
-    def __init__(self, project_root: str | Path) -> None:
+    def __init__(self, project_root: str | Path, *, provider: ModelProvider | None = None) -> None:
+        self._provider = provider
         self.root = Path(project_root).expanduser().resolve()
         self.registry = AgentRunRegistry(self.root)
         self.validator = AgentOutputValidationService(self.root)
@@ -69,6 +72,8 @@ class AgentWorkerService:
         self.state = ProjectStateService(self.root)
 
     def start_background(self, task_id: str) -> int:
+        if self._provider is not None:
+            raise ValueError('injected providers are in-process only; no background fallback')
         task = self.registry.load_task(task_id)
         if task.status is not AgentTaskStatus.QUEUED:
             raise ValueError('only a queued task can start a worker')
@@ -138,26 +143,29 @@ class AgentWorkerService:
             if sha256_file(source) != digest:
                 self._fail(task_id, run_id, 'SOURCE_HASH_MISMATCH', relative)
                 return 2
-        caps = detect_codex_capabilities(self.settings.codex_executable)
-        if not caps.installed:
-            self._fail(task_id, run_id, 'CODEX_NOT_INSTALLED', caps.authentication_message)
+        provider = self._provider
+        if provider is None:
+            provider = CodexProvider(
+                detect_codex_capabilities(self.settings.codex_executable),
+                timeout_seconds=self.settings.default_timeout_seconds,
+                bridge_factory=CodexBridgeService,
+            )
+        caps = provider.health()
+        if not caps.ready:
+            self._fail(task_id, run_id, caps.failure_code or 'PROVIDER_UNAVAILABLE', caps.message)
             return 2
-        if not caps.exec_available:
-            self._fail(task_id, run_id, 'CLI_VERSION_MISMATCH', 'codex exec is unavailable.')
-            return 2
-        if caps.authentication_healthy is False:
-            self._fail(task_id, run_id, 'NOT_AUTHENTICATED', caps.authentication_message)
-            return 2
+        self.registry.write_run_json(run_id, 'provider_receipt.json', {
+            'provider_id': caps.provider_id, 'version': caps.version,
+            'external': caps.external, 'synthetic': caps.provider_id == 'mock',
+            'prompt_sha256': run.prompt_sha256, 'structured_mode': caps.structured_mode,
+        })
         started = _now()
         running_run = run.model_copy(update={
             'status': AgentRunStatus.RUNNING, 'progress_percent': 10,
             'started_at': started, 'updated_at': started, 'worker_pid': os.getpid(),
-            'codex_executable': caps.executable, 'codex_version': caps.version,
-            'structured_mode': (
-                'OUTPUT_SCHEMA_JSONL'
-                if caps.supports_output_schema and caps.supports_jsonl
-                else 'JSONL_FINAL_OBJECT' if caps.supports_jsonl else 'FINAL_JSON'
-            ),
+            'codex_executable': caps.executable if caps.provider_id == 'codex_cli' else None,
+            'codex_version': caps.version if caps.provider_id == 'codex_cli' else None,
+            'structured_mode': caps.structured_mode,
         })
         running_task = task.model_copy(update={
             'status': AgentTaskStatus.RUNNING, 'updated_at': started,
@@ -165,10 +173,6 @@ class AgentWorkerService:
         self.registry.save_run(running_run)
         self.registry.save_task(running_task)
         self._event('AGENT_RUN_STARTED', 'run_codex', running_task, run_id)
-        bridge = CodexBridgeService(
-            caps.executable, timeout_seconds=self.settings.default_timeout_seconds,
-            capabilities=caps,
-        )
         # Use the exact prompt already checked before provider detection.
         last_message = run_dir / 'raw_last_message.txt'
         temporary_last_message: Path | None = None
@@ -179,7 +183,7 @@ class AgentWorkerService:
             os.close(descriptor)
             temporary_last_message = Path(temporary_name)
         try:
-            result = bridge.execute(
+            result = provider.execute(
                 prompt=prompt, working_directory=run_dir,
                 output_schema_path=run_dir / 'output_schema.json',
                 output_last_message_path=temporary_last_message,
@@ -187,7 +191,7 @@ class AgentWorkerService:
                     task_id
                 ).cancel_requested,
             )
-        except CodexBridgeError as exc:
+        except ProviderError as exc:
             if temporary_last_message and temporary_last_message.exists():
                 os.replace(temporary_last_message, last_message)
             self._fail(task_id, run_id, exc.code, str(exc))
@@ -203,7 +207,7 @@ class AgentWorkerService:
             'status': AgentRunStatus.COMPLETED_RAW, 'progress_percent': 60,
             'updated_at': ended, 'completed_at': ended,
             'duration_seconds': result.duration_seconds, 'exit_code': result.exit_code,
-            'codex_pid': result.codex_pid,
+            'codex_pid': result.process_id if caps.provider_id == 'codex_cli' else None,
         })
         self.registry.save_run(completed)
         self.registry.save_task(running_task.model_copy(update={
@@ -216,13 +220,13 @@ class AgentWorkerService:
             parsed_raw = read_structured_output(
                 last_message_path=last_message if caps.supports_output_last_message else None,
                 raw_stdout=result.stdout, jsonl=caps.supports_jsonl,
-                schema=run_dir / 'output_schema.json',
+                schema=package.output_schema,
                 validation_details=parsing_details,
             )
         except (StructuredOutputError, OSError, ValueError) as exc:
             parsing_error = str(exc)
         if result.exit_code != 0 or result.timed_out or result.cancelled:
-            code = classify_codex_failure(result)
+            code = provider.failure_code(result)
             status = (
                 AgentRunStatus.CANCELLED
                 if result.cancelled else AgentRunStatus.FAILED
@@ -233,7 +237,7 @@ class AgentWorkerService:
             )
             errors = [{
                 'code': code,
-                'message': 'Codex did not produce a successful result.',
+                'message': 'Provider did not produce a successful result.',
             }]
             if parsing_error:
                 errors.append({
@@ -247,7 +251,7 @@ class AgentWorkerService:
             })
             self._finish_failure(
                 task_id, run_id, status, task_status, code,
-                'Codex did not produce a successful result.',
+                'Provider did not produce a successful result.',
             )
             return 2
         validating_at = _now()
@@ -263,7 +267,7 @@ class AgentWorkerService:
                 'valid': False, 'normalized_output': None,
                 'errors': [{
                     'code': 'MALFORMED_OUTPUT',
-                    'message': parsing_error or 'Codex final output is unavailable.',
+                    'message': parsing_error or 'Provider final output is unavailable.',
                 }],
                 'warnings': [],
                 'structured_output': parsing_details,
@@ -272,7 +276,7 @@ class AgentWorkerService:
             self._finish_failure(
                 task_id, run_id, AgentRunStatus.FAILED, AgentTaskStatus.FAILED,
                 'MALFORMED_OUTPUT',
-                parsing_error or 'Codex final output is unavailable.',
+                parsing_error or 'Provider final output is unavailable.',
             )
             return 2
         self.registry.write_run_json(run_id, 'raw_output.json', parsed_raw)
@@ -299,7 +303,7 @@ class AgentWorkerService:
                 'raw_stdout.txt', 'raw_stderr.txt', 'events.jsonl',
                 'raw_last_message.txt', 'raw_output.json',
                 'validated_output.json', 'validation_report.json',
-                'author_decision.json', 'run_manifest.json',
+                'author_decision.json', 'run_manifest.json', 'provider_receipt.json',
             )
             if (run_dir / name).is_file()
         }

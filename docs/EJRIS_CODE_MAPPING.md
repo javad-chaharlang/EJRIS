@@ -53,3 +53,7 @@ Update implementation status only from actual code/test evidence. Do not conflat
 ## Incremental M2 implementation
 
 `src/ejris/core/skills.py`: strict `SkillManifest`, `SkillPermissions`, `SkillGovernance`, `SkillRegistry`; no manuscript, UI or provider dependency. `src/scholarly_revision/skill_manifest.json` and `skill_registration.py`: explicit packaged manuscript composition adapter. AgentTaskService creation/queue checks declared capability; Agent Monitor reads the manifest. Existing standalone skill remains authoritative for scientific policy. Independent registration test is not a second executable skill. CI and further migration pending.
+
+### Provider port increment
+
+`src/ejris/core/providers.py` defines generic execution and capability contracts plus deterministic MockProvider. `services/codex_provider.py` adapts the existing CLI bridge; `services/agent_worker_service.py` composes the adapter after existing context/source validation. Provider receipt is local run metadata, not scientific approval. In-process dependency injection is for tests; production background worker remains Codex-only. CI pending.

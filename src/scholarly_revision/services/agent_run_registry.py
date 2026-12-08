@@ -195,7 +195,7 @@ class AgentRunRegistry:
         allowed = {
             'raw_output.json', 'validated_output.json', 'validation_report.json',
             'author_decision.json', 'run_manifest.json', 'task.json',
-            'context_manifest.json', 'output_schema.json',
+            'context_manifest.json', 'output_schema.json', 'provider_receipt.json',
         }
         if name not in allowed:
             raise ValueError(f'unsupported run JSON artifact: {name}')

@@ -88,7 +88,7 @@ def _task_summary(task, run, context) -> dict:
 def render(orchestrator, project_root, actor) -> None:
     page_title(
         'Agent Monitor',
-        'Codex CLI tasks with minimized context, explicit transmission approval, '
+        'Codex CLI provider tasks with minimized context, explicit transmission approval, '
         'strict validation, and separate author import approval.',
     )
     root = Path(project_root)
@@ -102,6 +102,7 @@ def render(orchestrator, project_root, actor) -> None:
         st.write(f'{skill.title} · v{skill.version} · Core API {skill.core_api}')
         st.caption('این فهرست قابلیت‌ها مجوز اجرای عملیات نیست.' if fa else 'Capability declarations do not authorize execution.')
         st.write(list(skill.capabilities))
+        st.caption('Provider: Codex CLI · MockProvider is test-only; no automatic fallback.')
     registry.recover_interrupted(stale_seconds=settings.abandoned_run_seconds)
     with st.container(horizontal=True):
         st.badge('Local storage', icon=':material/save:', color='green')
@@ -365,6 +366,11 @@ def render(orchestrator, project_root, actor) -> None:
                 st.error(redact_exception(exc))
         if run is not None:
             run_dir = local_registry.run_dir(run.run_id)
+            receipt_path = run_dir / 'provider_receipt.json'
+            if receipt_path.is_file():
+                receipt = read_json(receipt_path)
+                st.caption('Recorded provider: ' + str(receipt.get('provider_id', 'unknown')) +
+                           (' · synthetic test' if receipt.get('synthetic') else ''))
             raw_stdout = run_dir / 'raw_stdout.txt'
             validated = run_dir / 'validated_output.json'
             with st.container(horizontal=True):
