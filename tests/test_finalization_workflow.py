@@ -56,3 +56,94 @@ def test_existing_response_letter_is_preserved(tmp_path: Path) -> None:
         )
     assert response.read_bytes() == response_before
     assert package.read_bytes() == package_before
+
+
+
+def _setup_local_release_retry(tmp_path):
+    from scholarly_revision.models.project_state import ProjectState
+    from scholarly_revision.services.orchestrator_service import OrchestratorService
+    from scholarly_revision.services.project_state_service import ProjectStateService
+
+    root = make_ready_phase7_project(tmp_path)
+    states = ProjectStateService(root)
+    states.initialize(root.name, actor='anonymous-author')
+    for target in (
+        ProjectState.INTAKE_PENDING, ProjectState.GAP_ANALYSIS_PENDING,
+        ProjectState.PLAN_APPROVAL, ProjectState.REVISION_DRAFTING,
+        ProjectState.TEXT_APPROVAL, ProjectState.REVISION_APPLICATION,
+        ProjectState.SCIENTIFIC_QA, ProjectState.RESPONSE_PREPARATION,
+        ProjectState.VISUAL_QA, ProjectState.READY_FOR_RELEASE,
+    ):
+        states.transition(target, action='synthetic-stage-setup', actor='anonymous-author')
+    service = OrchestratorService(root.parent)
+    service.registry.register(root, ProjectState.READY_FOR_RELEASE, project_id=root.name)
+    return root, states, service
+
+
+@pytest.mark.parametrize('boundary', ['published', 'approval_event'])
+def test_release_retry_recovers_published_exact_version_without_rebuilding(tmp_path, monkeypatch, boundary):
+    from scholarly_revision.models.project_state import ProjectState
+    from scholarly_revision.services import orchestrator_service as module
+    from scholarly_revision.services.project_state_service import ProjectStateService
+
+    root, states, service = _setup_local_release_retry(tmp_path)
+    request = dict(release_name='release_v001', decision_maker='anonymous-author',
+                   confirmation=f'RELEASE {root.name}', actor='anonymous-author')
+    original_build = module.build_submission_package
+
+    def stop_after_publish(path, name):
+        original_build(path, name)
+        raise RuntimeError('interrupted')
+
+    def stop_after_approval_event(self, target, **kwargs):
+        raise RuntimeError('interrupted')
+
+    with monkeypatch.context() as simulated:
+        if boundary == 'published':
+            simulated.setattr(module, 'build_submission_package', stop_after_publish)
+        else:
+            simulated.setattr(ProjectStateService, 'transition', stop_after_approval_event)
+        with pytest.raises(RuntimeError, match='interrupted'):
+            service.final_release(root, **request)
+    published = root / 'Submission_Package' / 'release_v001'
+    approval_path = root / 'audit' / 'final_release_approval.json'
+    prior_receipt = approval_path.read_bytes()
+    prior_files = {p.name: p.read_bytes() for p in published.iterdir()}
+    assert states.load().state is ProjectState.READY_FOR_RELEASE
+    with pytest.raises(ValueError, match='exact saved approval'):
+        service.final_release(root, **{**request, 'actor': 'other-actor'})
+    with pytest.raises(ValueError, match='pending recovery'):
+        service.final_release(root, **{**request, 'release_name': 'release_v002'})
+    assert approval_path.read_bytes() == prior_receipt
+
+    result = service.final_release(root, **request)
+    assert result.package_path == published
+    assert states.load().state is ProjectState.RELEASED
+    assert approval_path.read_bytes() == prior_receipt
+    assert {p.name: p.read_bytes() for p in published.iterdir()} == prior_files
+    assert [event.event_type for event in states.timeline()].count('FINAL_APPROVAL_RECORDED') == 1
+
+
+def test_release_retry_refuses_changed_package_without_recording_approval(tmp_path, monkeypatch):
+    from scholarly_revision.models.project_state import ProjectState
+    from scholarly_revision.services import orchestrator_service as module
+
+    root, states, service = _setup_local_release_retry(tmp_path)
+    request = dict(release_name='release_v001', decision_maker='anonymous-author',
+                   confirmation=f'RELEASE {root.name}', actor='anonymous-author')
+    original = module.build_submission_package
+
+    def stop_after_publish(path, name):
+        original(path, name)
+        raise RuntimeError('interrupted')
+
+    with monkeypatch.context() as simulated:
+        simulated.setattr(module, 'build_submission_package', stop_after_publish)
+        with pytest.raises(RuntimeError, match='interrupted'):
+            service.final_release(root, **request)
+    package = root / 'Submission_Package' / 'release_v001'
+    (package / 'Revised_Manuscript_Clean.docx').write_bytes(b'edited synthetic bytes')
+    with pytest.raises(ValueError, match='does not match its manifest'):
+        service.final_release(root, **request)
+    assert states.load().state is ProjectState.READY_FOR_RELEASE
+    assert not any(event.event_type == 'FINAL_APPROVAL_RECORDED' for event in states.timeline())

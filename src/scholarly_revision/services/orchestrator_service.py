@@ -14,6 +14,7 @@ from scholarly_revision.models.enums import (
 )
 from scholarly_revision.models.comment_approval import CommentApprovalDecision
 from scholarly_revision.models.project import InputFiles
+from scholarly_revision.models.release import FinalReleaseReport, ReleaseManifest
 from scholarly_revision.models.project_state import ProjectState, ProjectStateRecord
 from scholarly_revision.models.reviewer import ReviewerComment, RevisionAction
 from scholarly_revision.models.revision_draft import (
@@ -30,6 +31,7 @@ from scholarly_revision.services.comment_approval_service import (
     prepare_comment_approval,
     record_comment_approval_decision,
 )
+from scholarly_revision.services.final_release_service import current_final_release_approval
 from scholarly_revision.services.gap_analysis_service import read_json, write_json
 from scholarly_revision.services.manual_visual_qa_service import (
     import_manual_visual_qa_decisions, prepare_manual_visual_qa_template,
@@ -48,6 +50,9 @@ from scholarly_revision.services.revision_text_approval_service import (
 )
 from scholarly_revision.services.scientific_qa_service import load_qa_config
 from scholarly_revision.tools.docx_reader import read_docx
+from scholarly_revision.tools.release_package_builder import (
+    ReleasePackageResult, read_verified_release_files,
+)
 from scholarly_revision.tools.workbook_builder import (
     update_comment_approval_workbook,
     update_revision_execution_workbook,
@@ -728,6 +733,70 @@ class OrchestratorService:
             ))
         return result
 
+    def _finish_local_release(
+        self, states: ProjectStateService, package: ReleasePackageResult,
+        *, actor: str, decision_maker: str, approval_timestamp: str,
+    ) -> ReleasePackageResult:
+        release_name = package.manifest.release_name
+        details = {
+            'decision_maker': decision_maker,
+            'release_name': release_name,
+            'artifact_count': len(package.manifest.artifacts),
+            'approval_timestamp': approval_timestamp,
+        }
+        if not any(
+            event.event_type == 'FINAL_APPROVAL_RECORDED'
+            and event.actor == actor and event.details == details
+            for event in states.timeline()
+        ):
+            states.record_event(
+                event_type='FINAL_APPROVAL_RECORDED', action='final_release',
+                actor=actor, details=details,
+            )
+        self._sync(states.transition(
+            ProjectState.RELEASED, action='build_release_package', actor=actor,
+            details={'release_name': release_name},
+        ))
+        return package
+
+    def _recover_published_release(
+        self, root: Path, package_path: Path, *, actor: str,
+        decision_maker: str, confirmation: str,
+    ) -> tuple[ReleasePackageResult, str]:
+        approval, approved = current_final_release_approval(root)
+        if not approved or any((
+            approval.get('release_name') != package_path.name,
+            approval.get('actor') != actor,
+            approval.get('decision_maker') != decision_maker,
+            approval.get('confirmation') != confirmation,
+        )):
+            raise ValueError('existing release cannot be recovered from the exact saved approval')
+        files = read_verified_release_files(package_path)
+        report = FinalReleaseReport.model_validate_json(files['Final_Release_Report.json'])
+        manifest_path = package_path / 'Release_Manifest.json'
+        manifest = ReleaseManifest.model_validate_json(files[manifest_path.name])
+        package_hashes = {
+            Path(item.source_path).name: item.sha256
+            for item in manifest.artifacts if item.role != 'final_release_report'
+        }
+        if (
+            not report.release_permitted
+            or not report.final_author_approved
+            or report.final_approval_by != decision_maker
+            or report.final_approval_at != datetime.fromisoformat(approval['decision_timestamp'])
+            or report.approved_artifact_sha256 != approval['artifact_sha256']
+            or package_hashes != approval['artifact_sha256']
+            or report.readiness != manifest.readiness
+            or files['Final_Release_Report.json'] != (
+                root / 'audit' / 'final_release_report.json'
+            ).read_bytes()
+        ):
+            raise ValueError('existing release files do not match the exact saved approval and audit')
+        return (
+            ReleasePackageResult(package_path, manifest_path, manifest),
+            approval['decision_timestamp'],
+        )
+
     def final_release(
         self, project_root: str | Path, *, release_name: str,
         decision_maker: str, confirmation: str, actor: str,
@@ -735,12 +804,35 @@ class OrchestratorService:
         root, states = self._require(project_root, 'final_release')
         actor = actor.strip()
         decision_maker = decision_maker.strip()
-        if not actor or not decision_maker:
+        if not actor or not decision_maker or len(decision_maker) > 500:
             raise ValueError('final release requires a named actor and final approver')
         state = states.load()
         expected = f'RELEASE {state.project_id}'
         if confirmation != expected:
             raise ValueError(f'final release requires exact confirmation: {expected}')
+        ReleaseManifest.valid_release_name(release_name)
+        release_directory = root / 'Submission_Package'
+        if release_directory.is_symlink():
+            raise ValueError('release directory must not be a symbolic link')
+        package_path = release_directory / release_name
+        if package_path.exists() or package_path.is_symlink():
+            package, timestamp = self._recover_published_release(
+                root, package_path, actor=actor, decision_maker=decision_maker,
+                confirmation=expected,
+            )
+            return self._finish_local_release(
+                states, package, actor=actor, decision_maker=decision_maker,
+                approval_timestamp=timestamp,
+            )
+        approval_path = root / 'audit' / 'final_release_approval.json'
+        if approval_path.is_file():
+            previous = read_json(approval_path)
+            prior_name = previous.get('release_name') if isinstance(previous, dict) else None
+            if isinstance(prior_name, str) and prior_name != release_name:
+                ReleaseManifest.valid_release_name(prior_name)
+                prior_path = release_directory / prior_name
+                if prior_path.exists() or prior_path.is_symlink():
+                    raise ValueError('a prior published release is pending recovery; retry its exact version')
         artifacts = {}
         for name in (
             'Response_to_Reviewers.docx', 'Revised_Manuscript_Highlighted.docx',
@@ -757,24 +849,20 @@ class OrchestratorService:
             'decision_timestamp': datetime.now(UTC).isoformat(),
             'artifact_sha256': artifacts,
             'confirmation': expected,
+            'release_name': release_name,
+            'actor': actor,
         }
-        write_json(root / 'audit' / 'final_release_approval.json', approval)
-        result = run_final_consistency_check(root, final_approval=approval)
+        write_json(approval_path, approval)
+        run_final_consistency_check(root, final_approval=approval)
         report = read_json(root / 'audit' / 'final_release_report.json')
         if not report.get('release_permitted'):
             raise ValueError('final release gate refused the current artifacts')
         package = build_submission_package(root, release_name)
-        states.record_event(
-            event_type='FINAL_APPROVAL_RECORDED', action='final_release', actor=actor,
-            details={'decision_maker': decision_maker,
-                     'release_name': release_name,
-                     'artifact_count': len(package.manifest.artifacts)},
+        return self._finish_local_release(
+            states, package, actor=actor, decision_maker=decision_maker,
+            approval_timestamp=approval['decision_timestamp'],
         )
-        self._sync(states.transition(
-            ProjectState.RELEASED, action='build_release_package', actor=actor,
-            details={'release_name': release_name},
-        ))
-        return package
+
 
     def dashboard(self, project_root: str | Path) -> dict[str, Any]:
         root, states = self._services(project_root)

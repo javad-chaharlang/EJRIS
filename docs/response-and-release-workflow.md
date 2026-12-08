@@ -166,5 +166,13 @@ version name. An abrupt process exit during copying leaves no published
 version and does not block a retry. It may leave a hidden
 `.pending-release-*` directory containing private copies; after confirming
 no build is running, remove it locally. This covers interruption before
-publication, not power-loss durability or a crash after publication but
-before the project status is updated.
+publication, not power-loss durability.
+
+If interrupted after publication but before the state advances, repeat the
+same release version, confirmation, approver, and actor while the project
+still shows Ready for Release. The Studio checks the existing package against
+the original author approval and audit report before reconciling project
+status. It does not rebuild the package, rewrite approval, or duplicate an
+already-recorded audit event. Mismatched, changed or older ambiguous
+packages require manual follow-up. This does not repair a separate crash
+between the final state write and the registry or audit-timeline write.
