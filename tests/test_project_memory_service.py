@@ -100,3 +100,16 @@ def test_memory_page_renders_without_creating_database(tmp_path, language, title
     assert not app.exception
     assert any(title in item.value for item in app.markdown)
     assert not ProjectMemoryStore(root).path.exists()
+
+
+@pytest.mark.parametrize('language', ['en', 'fa'])
+def test_memory_category_formatter_is_serializable(language):
+    import pickle
+    from functools import partial
+    from scholarly_revision.ui.pages.knowledge_memory import _category_label
+
+    labels = {'ALL': 'All categories' if language == 'en' else 'همه دسته‌ها',
+              'METHOD_NOTE': 'Method note' if language == 'en' else 'یادداشت روش'}
+    formatter = pickle.loads(pickle.dumps(partial(_category_label, labels=labels)))
+    assert formatter('ALL') == labels['ALL']
+    assert formatter('METHOD_NOTE') == labels['METHOD_NOTE']

@@ -1,6 +1,7 @@
 """Project-scoped, explicitly managed research notes."""
 from __future__ import annotations
 
+from functools import partial
 from hashlib import sha256
 from pathlib import Path
 
@@ -10,6 +11,10 @@ from scholarly_revision.services.project_memory_service import MEMORY_KINDS, Pro
 from scholarly_revision.ui.components.studio import page_header
 from scholarly_revision.ui.i18n import is_rtl
 from scholarly_revision.ui.state import redact_exception
+
+
+def _category_label(value: str, *, labels: dict[str, str]) -> str:
+    return labels[value]
 
 
 def render(orchestrator, project_root, actor) -> None:
@@ -45,7 +50,7 @@ def render(orchestrator, project_root, actor) -> None:
     c.metric(label('Workflow lessons', 'تجربه‌ها'), sum(row['kind'] == 'WORKFLOW_LESSON' for row in rows), border=True)
     with st.expander(label('Add research note', 'افزودن یادداشت'), expanded=not rows):
         with st.form(f'memory_create_{scope}', clear_on_submit=True):
-            kind = st.selectbox(label('Category', 'دسته'), MEMORY_KINDS, format_func=lambda value: kinds[value])
+            kind = st.selectbox(label('Category', 'دسته'), MEMORY_KINDS, format_func=partial(_category_label, labels=kinds))
             title = st.text_input(label('Title', 'عنوان'), max_chars=200)
             body = st.text_area(label('Note', 'یادداشت'), max_chars=20000, height=180)
             save = st.form_submit_button(label('Save local note', 'ذخیره محلی'), disabled=not bool(actor.strip()))
@@ -57,7 +62,7 @@ def render(orchestrator, project_root, actor) -> None:
                 st.error(redact_exception(exc))
     query = st.text_input(label('Search notes', 'جست‌وجوی یادداشت‌ها'), key=f'memory_search_{scope}')
     category = st.selectbox(label('Filter category', 'فیلتر دسته'), ['ALL', *MEMORY_KINDS],
-                            format_func=lambda value: label('All categories', 'همه دسته‌ها') if value == 'ALL' else kinds[value],
+                            format_func=partial(_category_label, labels={'ALL': label('All categories', 'همه دسته‌ها'), **kinds}),
                             key=f'memory_filter_{scope}')
     filtered = store.records(query=query, kind=None if category == 'ALL' else category)
     if filtered:
@@ -74,7 +79,7 @@ def render(orchestrator, project_root, actor) -> None:
             st.caption(label('Recorded by', 'ثبت‌کننده') + ': ' + record['updated_by'] + ' · ' + record['updated_at'])
             with st.form(f'memory_edit_{key}'):
                 new_kind = st.selectbox(label('Edit category', 'ویرایش دسته'), MEMORY_KINDS,
-                                        index=MEMORY_KINDS.index(record['kind']), format_func=lambda value: kinds[value])
+                                        index=MEMORY_KINDS.index(record['kind']), format_func=partial(_category_label, labels=kinds))
                 new_title = st.text_input(label('Edit title', 'ویرایش عنوان'), value=record['title'], max_chars=200)
                 new_body = st.text_area(label('Edit note', 'ویرایش یادداشت'), value=record['body'], max_chars=20000, height=220)
                 update = st.form_submit_button(label('Save revision', 'ذخیره نسخه'), disabled=not bool(actor.strip()))
