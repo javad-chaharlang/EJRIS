@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from io import BytesIO
+from tempfile import TemporaryDirectory
 from zipfile import ZIP_DEFLATED, ZipFile
 
 from scholarly_revision.models.release import (
@@ -114,8 +115,11 @@ def build_release_package(
         readiness=report.readiness,
         final_author_approved=report.final_author_approved,
     )
-    destination = root / 'Submission_Package' / release_name
-    if destination.exists():
+    release_directory = root / 'Submission_Package'
+    if release_directory.is_symlink():
+        raise ValueError('release directory must not be a symbolic link')
+    destination = release_directory / release_name
+    if destination.exists() or destination.is_symlink():
         raise FileExistsError(f'release package already exists: {destination}')
     outputs = root / 'outputs'
     candidates = [
@@ -126,11 +130,16 @@ def build_release_package(
     if missing:
         raise FileNotFoundError('release artifacts are missing: ' + ', '.join(missing))
 
-    destination.mkdir(parents=True)
+    release_directory.mkdir(mode=0o700, exist_ok=True)
     artifacts = []
-    try:
+    # Keep an interrupted run outside the published name. Staging lives on
+    # the same filesystem so the final rename publishes the whole directory.
+    with TemporaryDirectory(prefix='.pending-release-', dir=release_directory,
+                            ignore_cleanup_errors=True) as staging_root:
+        staged = Path(staging_root) / release_name
+        staged.mkdir(mode=0o700)
         for role, source, release_file in candidates:
-            target = destination / release_file
+            target = staged / release_file
             shutil.copy2(source, target)
             digest = sha256_file(target)
             expected = report_hash if role == 'final_release_report' else approved_hashes[source.name]
@@ -139,7 +148,7 @@ def build_release_package(
             artifacts.append(ReleaseArtifact(
                 role=role,
                 source_path=source.relative_to(root).as_posix(),
-                release_path=target.relative_to(destination).as_posix(),
+                release_path=target.relative_to(staged).as_posix(),
                 sha256=digest,
                 size_bytes=target.stat().st_size,
             ))
@@ -155,15 +164,12 @@ def build_release_package(
                 'internal prompts', 'temporary files', 'synthetic fixtures',
             ],
         )
-        manifest_path = write_json(
-            destination / _RELEASE_MANIFEST,
-            manifest.model_dump(mode='json'),
-        )
-    except Exception:
-        shutil.rmtree(destination, ignore_errors=True)
-        raise
+        write_json(staged / _RELEASE_MANIFEST, manifest.model_dump(mode='json'))
+        if destination.exists() or destination.is_symlink():
+            raise FileExistsError(f'release package already exists: {destination}')
+        staged.rename(destination)
     return ReleasePackageResult(
         package_path=destination,
-        manifest_path=manifest_path,
+        manifest_path=destination / _RELEASE_MANIFEST,
         manifest=manifest,
     )

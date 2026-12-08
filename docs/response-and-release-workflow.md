@@ -158,3 +158,13 @@ Missing, modified, or symlinked canonical files disable the downloads.
 Extra local files are excluded. This detects local drift against the saved
 manifest; it is not a digital signature or protection against an actor who can
 replace both the complete package and its manifest.
+
+
+Release creation copies and verifies files in a private staging directory,
+then publishes the complete package and manifest together under the final
+version name. An abrupt process exit during copying leaves no published
+version and does not block a retry. It may leave a hidden
+`.pending-release-*` directory containing private copies; after confirming
+no build is running, remove it locally. This covers interruption before
+publication, not power-loss durability or a crash after publication but
+before the project status is updated.

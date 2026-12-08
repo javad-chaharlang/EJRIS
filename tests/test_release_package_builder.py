@@ -127,3 +127,59 @@ def test_local_release_download_ignores_unmanifested_files(tmp_path):
     assert set(files) == {
         'Release_Manifest.json', *(item.release_path for item in result.manifest.artifacts)
     }
+
+
+
+def test_abrupt_exit_while_staging_keeps_release_name_retryable(tmp_path):
+    import subprocess
+    import sys
+
+    root = make_ready_phase7_project(tmp_path)
+    result = subprocess.run(
+        [sys.executable, '-c', '''
+import os
+from pathlib import Path
+import shutil
+import sys
+from scholarly_revision.tools.release_package_builder import build_release_package
+
+original_copy = shutil.copy2
+def exit_after_one_copy(source, target):
+    original_copy(source, target)
+    os._exit(42)
+
+shutil.copy2 = exit_after_one_copy
+build_release_package(Path(sys.argv[1]), 'release_v001')
+''', str(root)], capture_output=True, check=False,
+    )
+    assert result.returncode == 42, result.stderr.decode(errors='replace')
+    release_directory = root / 'Submission_Package'
+    assert not list(release_directory.glob('release_v*'))
+    abandoned, = release_directory.glob('.pending-release-*')
+    assert list(abandoned.rglob('Revised_Manuscript_Highlighted.docx'))
+    assert not list(abandoned.rglob('Release_Manifest.json'))
+
+    published = build_release_package(root, 'release_v001')
+    assert published.manifest_path.is_file()
+    assert read_verified_release_files(published.package_path)
+    assert list(release_directory.glob('release_v*')) == [published.package_path]
+
+
+def test_conflicting_release_at_publication_keeps_existing_files(tmp_path, monkeypatch):
+    from scholarly_revision.tools import release_package_builder as builder
+
+    root = make_ready_phase7_project(tmp_path)
+    destination = root / 'Submission_Package' / 'release_v001'
+    original_write = builder.write_json
+
+    def create_conflict(path, payload):
+        result = original_write(path, payload)
+        destination.mkdir()
+        (destination / 'existing.txt').write_text('preserve', encoding='utf-8')
+        return result
+
+    monkeypatch.setattr(builder, 'write_json', create_conflict)
+    with pytest.raises(FileExistsError, match='already exists'):
+        build_release_package(root, 'release_v001')
+    assert [p.name for p in destination.iterdir()] == ['existing.txt']
+    assert not list(destination.parent.glob('.pending-release-*'))
