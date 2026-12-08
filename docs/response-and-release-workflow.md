@@ -150,3 +150,11 @@ The package includes only the reviewed `Scientific_QA_Report.xlsx` as
 Packaging rechecks the approved hashes against the copied bytes and removes
 the incomplete package on mismatch. These checks do not certify that a human
 actually inspected the pages or authorize submission to a journal.
+
+
+When reopening an existing release, the Studio downloads only files named in
+the canonical manifest, not every file in the local package directory.
+Missing, modified, or symlinked canonical files disable the downloads.
+Extra local files are excluded. This detects local drift against the saved
+manifest; it is not a digital signature or protection against an actor who can
+replace both the complete package and its manifest.

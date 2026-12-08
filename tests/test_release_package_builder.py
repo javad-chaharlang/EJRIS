@@ -4,7 +4,9 @@ from pathlib import Path
 import pytest
 
 from phase7_helpers import make_ready_phase7_project
-from scholarly_revision.tools.release_package_builder import build_release_package
+from scholarly_revision.tools.release_package_builder import (
+    build_release_package, read_verified_release_files,
+)
 
 
 def test_release_package_hashes_allowlist_and_overwrite_refusal(tmp_path: Path) -> None:
@@ -88,3 +90,40 @@ def test_refreshed_approval_is_not_a_substitute_for_fresh_consistency_report(tmp
     with pytest.raises(ValueError, match='report is stale'):
         build_release_package(root, 'release_v001')
     assert not (root / 'Submission_Package' / 'release_v001').exists()
+
+
+@pytest.mark.parametrize('damage', ['modified', 'missing', 'manifest', 'linked'])
+def test_local_release_download_rejects_unverifiable_package(tmp_path, damage):
+    root = make_ready_phase7_project(tmp_path)
+    result = build_release_package(root, 'release_v001')
+    path = result.package_path / 'Revised_Manuscript_Clean.docx'
+    if damage == 'modified':
+        path.write_bytes(path.read_bytes()[:-1] + bytes([path.read_bytes()[-1] ^ 1]))
+    elif damage == 'missing':
+        path.unlink()
+    elif damage == 'manifest':
+        from scholarly_revision.services.gap_analysis_service import read_json, write_json
+        manifest = read_json(result.manifest_path)
+        manifest['artifacts'][0]['approved'] = False
+        write_json(result.manifest_path, manifest)
+    elif damage == 'linked':
+        payload = path.read_bytes()
+        outside = tmp_path / 'unapproved-local.docx'
+        outside.write_bytes(payload)
+        path.unlink()
+        try:
+            path.symlink_to(outside)
+        except (OSError, NotImplementedError):
+            pytest.skip('symbolic links unavailable')
+    with pytest.raises(ValueError, match='release|Release'):
+        read_verified_release_files(result.package_path)
+
+
+def test_local_release_download_ignores_unmanifested_files(tmp_path):
+    root = make_ready_phase7_project(tmp_path)
+    result = build_release_package(root, 'release_v001')
+    (result.package_path / 'private-synthetic-notes.txt').write_text('not approved', encoding='utf-8')
+    files = read_verified_release_files(result.package_path)
+    assert set(files) == {
+        'Release_Manifest.json', *(item.release_path for item in result.manifest.artifacts)
+    }

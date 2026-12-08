@@ -371,6 +371,8 @@ def test_browser_final_release_requires_acknowledgement_and_recovers_zip_after_r
 
     # The prior process has stopped and this browser has no session cookies.
     approval_digest = sha256(approval_path.read_bytes()).hexdigest()
+    package = root / 'Submission_Package' / 'release_v001'
+    (package / 'unapproved-synthetic-note.txt').write_text('not approved', encoding='utf-8')
     with running_studio(tmp_path / 'after-restart') as url, sync_playwright() as pw:
         browser = pw.chromium.launch(headless=True)
         try:
@@ -386,6 +388,7 @@ def test_browser_final_release_requires_acknowledgement_and_recovers_zip_after_r
             expect(page.get_by_text('This project has an immutable local release.')).to_be_visible()
             expect(page.get_by_role('button', name='Build immutable release')).to_be_disabled()
             page.get_by_text('release_v001', exact=True).click()
+            expect(page.get_by_role('button', name='Download unapproved-synthetic-note.txt')).to_have_count(0)
             with page.expect_download() as initiated:
                 page.get_by_role('button', name='Download complete ZIP').click()
             download = initiated.value
@@ -406,6 +409,15 @@ def test_browser_final_release_requires_acknowledgement_and_recovers_zip_after_r
                     assert sha256(payload).hexdigest() == artifact['sha256']
                     assert len(payload) == artifact['size_bytes']
             assert sha256(approval_path.read_bytes()).hexdigest() == approval_digest
+            damaged = package / 'Revised_Manuscript_Clean.docx'
+            damaged.write_bytes(damaged.read_bytes() + b'changed synthetic bytes')
+            page.get_by_role('button', name='Refresh project', exact=True).click()
+            page.get_by_text('release_v001', exact=True).click()
+            expect(page.get_by_text(
+                'Downloads blocked: this local release did not pass its integrity check.'
+            )).to_be_visible()
+            expect(page.get_by_role('button', name='Download complete ZIP')).to_have_count(0)
+            expect(page.get_by_role('button', name='Download Revised_Manuscript_Clean.docx')).to_have_count(0)
             expect(page.get_by_test_id('stException')).to_have_count(0)
         finally:
             browser.close()

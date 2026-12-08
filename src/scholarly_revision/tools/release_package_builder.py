@@ -7,6 +7,8 @@ from hashlib import sha256
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+from io import BytesIO
+from zipfile import ZIP_DEFLATED, ZipFile
 
 from scholarly_revision.models.release import (
     FinalReleaseReport, ReleaseArtifact, ReleaseManifest,
@@ -31,6 +33,57 @@ _BASE_ARTIFACTS = (
     ('revision_workbook', 'Revision_Master.xlsx', 'Revision_Master.xlsx'),
     ('final_release_report', 'Final_Release_Report.json', 'Final_Release_Report.json'),
 )
+
+
+_QA_ARTIFACT = ('final_qa_report', 'Scientific_QA_Report.xlsx', 'Final_QA_Report.xlsx')
+_RELEASE_ARTIFACTS = (*_BASE_ARTIFACTS, _QA_ARTIFACT)
+_RELEASE_MANIFEST = 'Release_Manifest.json'
+
+
+def _read_release_file(path: Path) -> bytes:
+    if path.is_symlink() or not path.is_file():
+        raise ValueError(f'release file is missing or not a regular file: {path.name}')
+    return path.read_bytes()
+
+
+def read_verified_release_files(package: Path) -> dict[str, bytes]:
+    '''Read only canonical, manifest-listed files, and use the verified byte snapshots.'''
+    package = Path(package)
+    if package.is_symlink() or package.parent.is_symlink() or not package.is_dir():
+        raise ValueError('release package is not a regular local directory')
+    manifest_bytes = _read_release_file(package / _RELEASE_MANIFEST)
+    manifest = ReleaseManifest.model_validate_json(manifest_bytes)
+    required = {role: (f'outputs/{source}', target)
+                for role, source, target in _RELEASE_ARTIFACTS}
+    listed = {item.role: (item.source_path, item.release_path) for item in manifest.artifacts}
+    if (
+        manifest.schema_version != 1
+        or manifest.release_name != package.name
+        or not manifest.immutable
+        or not manifest.final_author_approved
+        or manifest.readiness not in {FinalReleaseReadiness.READY,
+                                      FinalReleaseReadiness.READY_WITH_WARNINGS}
+        or len(manifest.artifacts) != len(required)
+        or listed != required
+        or not all(item.approved for item in manifest.artifacts)
+    ):
+        raise ValueError('release manifest does not describe the canonical approved package')
+    files = {}
+    for artifact in manifest.artifacts:
+        payload = _read_release_file(package / artifact.release_path)
+        if len(payload) != artifact.size_bytes or sha256(payload).hexdigest() != artifact.sha256:
+            raise ValueError(f'release file does not match its manifest: {artifact.release_path}')
+        files[artifact.release_path] = payload
+    files[_RELEASE_MANIFEST] = manifest_bytes
+    return files
+
+
+def zip_verified_release_files(files: dict[str, bytes]) -> bytes:
+    stream = BytesIO()
+    with ZipFile(stream, 'w', compression=ZIP_DEFLATED) as archive:
+        for name, payload in sorted(files.items()):
+            archive.writestr(name, payload)
+    return stream.getvalue()
 
 
 def build_release_package(
@@ -67,11 +120,8 @@ def build_release_package(
     outputs = root / 'outputs'
     candidates = [
         (role, outputs / source_name, release_file)
-        for role, source_name, release_file in _BASE_ARTIFACTS
+        for role, source_name, release_file in _RELEASE_ARTIFACTS
     ]
-    candidates.append((
-        'final_qa_report', outputs / 'Scientific_QA_Report.xlsx', 'Final_QA_Report.xlsx',
-    ))
     missing = [path.name for _, path, _ in candidates if not path.is_file()]
     if missing:
         raise FileNotFoundError('release artifacts are missing: ' + ', '.join(missing))
@@ -106,7 +156,7 @@ def build_release_package(
             ],
         )
         manifest_path = write_json(
-            destination / 'Release_Manifest.json',
+            destination / _RELEASE_MANIFEST,
             manifest.model_dump(mode='json'),
         )
     except Exception:

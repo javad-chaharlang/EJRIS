@@ -1,19 +1,13 @@
 from __future__ import annotations
 from pathlib import Path
-import zipfile
-from io import BytesIO
 import streamlit as st
-from scholarly_revision.ui.components.studio import banner, download, empty_state, page_header, state_banner
+from scholarly_revision.tools.release_package_builder import (
+    read_verified_release_files, zip_verified_release_files,
+)
+from scholarly_revision.ui.components.studio import banner, empty_state, page_header, state_banner
 from scholarly_revision.ui.i18n import t
 from scholarly_revision.ui.project_data import release_report
 from scholarly_revision.ui.state import redact_exception
-
-def _zip_package(path: Path) -> bytes:
-    data = BytesIO()
-    with zipfile.ZipFile(data, 'w', compression=zipfile.ZIP_DEFLATED) as archive:
-        for file in sorted(path.rglob('*')):
-            if file.is_file(): archive.write(file, file.relative_to(path).as_posix())
-    return data.getvalue()
 
 def render(orchestrator, project_root, actor) -> None:
     page_header('Final Release', 'Release-control dashboard: every mandatory gate remains authoritative.',
@@ -61,8 +55,17 @@ def render(orchestrator, project_root, actor) -> None:
     packages = sorted((root / 'Submission_Package').glob('release_v*')) if (root / 'Submission_Package').is_dir() else []
     for package in packages:
         with st.expander(package.name):
-            for file in sorted(package.rglob('*')):
-                if file.is_file(): download(file, f'Download {file.name}', f'release_{package.name}_{file.name}')
-            st.download_button('Download complete ZIP', _zip_package(package),
+            try:
+                files = read_verified_release_files(package)
+            except (OSError, ValueError):
+                st.error(t('release_download_blocked', st.session_state))
+                continue
+            for name, payload in sorted(files.items()):
+                st.download_button(
+                    f'Download {name}', payload, file_name=name,
+                    mime='application/octet-stream', icon=':material/download:',
+                    key=f'release_{package.name}_{name}',
+                )
+            st.download_button('Download complete ZIP', zip_verified_release_files(files),
                                file_name=f'{package.name}.zip', mime='application/zip',
                                icon=':material/folder_zip:', key=f'zip_{package.name}')
