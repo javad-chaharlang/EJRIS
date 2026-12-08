@@ -2,6 +2,10 @@
 from __future__ import annotations
 
 import re
+import json
+from contextlib import contextmanager
+from hashlib import sha256
+from zipfile import ZipFile
 import os
 import socket
 import subprocess
@@ -29,12 +33,19 @@ def studio(tmp_path):
         response_language='English', citation_style='numeric', result_status='DRAFT',
         reviewer_file=FIXTURES / 'synthetic_reviewer_comments.docx',
         manuscript_file=FIXTURES / 'synthetic_manuscript.docx'), actor='Synthetic Author')
+    with running_studio(tmp_path) as url:
+        yield url, workspace
+
+
+@contextmanager
+def running_studio(runtime_path):
+    runtime_path.mkdir(exist_ok=True)
     with socket.socket() as sock:
         sock.bind(('127.0.0.1', 0))
         port = sock.getsockname()[1]
     url = f'http://127.0.0.1:{port}'
-    log_path = tmp_path / 'studio.log'
-    wizard_temp = tmp_path / 'wizard-temp'
+    log_path = runtime_path / 'studio.log'
+    wizard_temp = runtime_path / 'wizard-temp'
     wizard_temp.mkdir()
     env = {**os.environ, 'TMPDIR': str(wizard_temp), 'TEMP': str(wizard_temp), 'TMP': str(wizard_temp)}
     with log_path.open('w', encoding='utf-8') as log:
@@ -55,7 +66,7 @@ def studio(tmp_path):
                     time.sleep(0.25)
             else:
                 pytest.fail('Streamlit startup failed: ' + log_path.read_text(encoding='utf-8'))
-            yield url, workspace
+            yield url
         finally:
             proc.terminate()
             try:
@@ -257,7 +268,7 @@ def test_browser_memory_selection_requires_reprepare(studio):
 
 
 
-def test_browser_final_release_requires_acknowledgement_and_exact_confirmation(studio, tmp_path):
+def test_browser_final_release_requires_acknowledgement_and_recovers_zip_after_restart(tmp_path):
     from scholarly_revision.models.project_state import ProjectState
     from scholarly_revision.services.gap_analysis_service import read_json
     from scholarly_revision.services.project_state_service import ProjectStateService
@@ -293,8 +304,7 @@ def test_browser_final_release_requires_acknowledgement_and_exact_confirmation(s
     assert not approval_path.exists()
     assert not (root / 'Submission_Package' / 'release_v001').exists()
 
-    url, _ = studio
-    with sync_playwright() as pw:
+    with running_studio(tmp_path / 'before-restart') as url, sync_playwright() as pw:
         browser = pw.chromium.launch(headless=True)
         try:
             page = browser.new_page(viewport={'width': 1280, 'height': 960})
@@ -355,5 +365,47 @@ def test_browser_final_release_requires_acknowledgement_and_exact_confirmation(s
             assert approval['decision_maker'] == 'anonymous-author'
             assert len(approval['artifact_sha256']) == 5
             assert (root / 'Submission_Package' / 'release_v001' / 'Release_Manifest.json').is_file()
+        finally:
+            browser.close()
+
+
+    # The prior process has stopped and this browser has no session cookies.
+    approval_digest = sha256(approval_path.read_bytes()).hexdigest()
+    with running_studio(tmp_path / 'after-restart') as url, sync_playwright() as pw:
+        browser = pw.chromium.launch(headless=True)
+        try:
+            page = browser.new_page(viewport={'width': 1280, 'height': 960}, accept_downloads=True)
+            page.goto(url)
+            sidebar = page.get_by_test_id('stSidebar')
+            field = sidebar.get_by_role('textbox', name='Workspace root')
+            field.fill(str(root.parent), timeout=30000)
+            field.press('Tab')
+            expect(sidebar.get_by_role('combobox', name='Project')).to_have_value(re.compile(r' · Released$'))
+            page.get_by_role('button', name='Release', exact=True).click()
+            page.get_by_text('Final Release', exact=True).click(timeout=10000)
+            expect(page.get_by_text('This project has an immutable local release.')).to_be_visible()
+            expect(page.get_by_role('button', name='Build immutable release')).to_be_disabled()
+            page.get_by_text('release_v001', exact=True).click()
+            with page.expect_download() as initiated:
+                page.get_by_role('button', name='Download complete ZIP').click()
+            download = initiated.value
+            assert download.suggested_filename == 'release_v001.zip'
+            with ZipFile(download.path()) as archive:
+                release_manifest = json.loads(archive.read('Release_Manifest.json'))
+                assert release_manifest == read_json(
+                    root / 'Submission_Package' / 'release_v001' / 'Release_Manifest.json'
+                )
+                assert release_manifest['final_author_approved']
+                assert len(release_manifest['artifacts']) == 6
+                assert sorted(archive.namelist()) == sorted([
+                    'Release_Manifest.json',
+                    *(artifact['release_path'] for artifact in release_manifest['artifacts']),
+                ])
+                for artifact in release_manifest['artifacts']:
+                    payload = archive.read(artifact['release_path'])
+                    assert sha256(payload).hexdigest() == artifact['sha256']
+                    assert len(payload) == artifact['size_bytes']
+            assert sha256(approval_path.read_bytes()).hexdigest() == approval_digest
+            expect(page.get_by_test_id('stException')).to_have_count(0)
         finally:
             browser.close()

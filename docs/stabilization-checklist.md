@@ -7,7 +7,7 @@ Baseline: `9a80a21e4d4a2245e9cdc4118e515dd87f1fb00f`. Preserve the existing loca
 - Run the full synthetic test suite with `python -m pip install -e '.[dev]'` then `python -m pytest`.
 - Check exact comment coverage and hash binding before applying changes or reusing approved responses; test missing, duplicate and modified comments.
 - Verify exact-text decisions, shared-reviewer approval, original manuscript hashes, marked/clean equivalence, highlight policy, workbook consistency, response evidence and release blockers.
-- Exercise wizard upload persistence, browser restart, failed project creation, and mocked semantic runs. No live AI calls or private files in CI.
+- Exercise wizard upload persistence, failed project creation, mocked semantic runs, and reopening the application after a process restart. For synthetic final release, reopen the registered workspace in a fresh browser, download the existing ZIP, and verify its complete file list and actual bytes against the release manifest without recreating approval. This is not a crash-recovery or human visual-inspection substitute. No live AI calls or private files in CI.
 - Check complex Word objects and visual rendering manually; do not claim support for unsupported mutations.
 - Keep real project material outside the checkout; inspect tracked files and history independently of `.gitignore`. Synthetic fixtures only.
 - Verify provider transmission approval; local storage does not imply offline inference.
