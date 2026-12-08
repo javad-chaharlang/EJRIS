@@ -69,3 +69,7 @@ Update implementation status only from actual code/test evidence. Do not conflat
 ### Reusable workflow-state policy
 
 `src/ejris/core/workflows.py` defines immutable WorkflowDefinition with validated graph, terminal reachability and exact blocked recovery. `src/scholarly_revision/manuscript_workflow.py` composes the existing manuscript graph; ProjectStateService delegates structural guards and UI navigation shares state ordering. An independent synthetic checklist validates reuse without executing arbitrary tasks. Existing scientific and release authorization is unchanged. Full dependency scheduler and durable transaction recovery remain open. CI pending.
+
+### Task dependency policy
+
+`src/ejris/core/dependencies.py`: deterministic transitive dependency and cycle validation. `services/agent_dependencies.py`: local task/run prerequisite checks. `AgentTask` and `AgentContextManifest` add backward-compatible default-empty dependency fields; UI creation and run guards use the same service. No automatic task launch or transfer of prior output. CI pending.

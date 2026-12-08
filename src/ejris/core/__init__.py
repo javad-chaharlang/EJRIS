@@ -13,3 +13,7 @@ __all__ += ['DomainCheck', 'DomainPack', 'DomainRegistry']
 from ejris.core.workflows import WorkflowDefinition
 
 __all__ += ['WorkflowDefinition']
+
+from ejris.core.dependencies import TaskDependencyGraph
+
+__all__ += ['TaskDependencyGraph']

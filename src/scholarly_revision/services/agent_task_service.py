@@ -15,6 +15,7 @@ from scholarly_revision.models.agent_task import (
 )
 from scholarly_revision.services.agent_context_service import AgentContextService, validate_memory_context
 from scholarly_revision.services.agent_run_registry import AgentRunRegistry
+from scholarly_revision.services.agent_dependencies import dependency_graph, validate_prerequisite_snapshot
 from scholarly_revision.services.project_state_service import ProjectStateService
 from scholarly_revision.skill_registration import SKILL_ID, manuscript_skill_registry
 from scholarly_revision.domain_registration import validate_domain_snapshot
@@ -93,6 +94,7 @@ class AgentTaskService:
         context_policy: ContextPolicy | str | None = None,
         priority: AgentTaskPriority | str = AgentTaskPriority.NORMAL,
         retry_of_task_id: str | None = None, retry_instruction: str | None = None,
+        prerequisite_task_ids: list[str] | None = None,
     ) -> AgentTask:
         settings = self.settings
         if not settings.allow_semantic_tasks:
@@ -117,8 +119,10 @@ class AgentTaskService:
             status=AgentTaskStatus.CREATED, priority=AgentTaskPriority(priority),
             approval_required=True, created_by=created_by, created_at=now, updated_at=now,
             purpose=purpose, retry_of_task_id=retry_of_task_id,
-            retry_instruction=retry_instruction,
+            retry_instruction=retry_instruction, prerequisite_task_ids=list(prerequisite_task_ids or []),
         )
+        if task.prerequisite_task_ids:
+            dependency_graph(self.registry, task)
         duplicate = self.registry.find_duplicate(task)
         if duplicate is not None and retry_of_task_id is None:
             raise ValueError(f'duplicate semantic task already exists: {duplicate.task_id}')
@@ -210,6 +214,7 @@ class AgentTaskService:
             raise ValueError('reviewed context changed; review it again')
         validate_domain_snapshot(context.transmitted_payload)
         validate_memory_context(self.root, context.transmitted_payload)
+        validate_prerequisite_snapshot(self.registry, task, context.prerequisite_runs)
         return context
 
     def queue(self, task_id: str, *, actor: str) -> AgentRun:
@@ -314,6 +319,7 @@ class AgentTaskService:
             source_element_ids=original.source_element_ids,
             context_policy=original.context_policy, priority=original.priority,
             retry_of_task_id=original.task_id, retry_instruction=instruction.strip(),
+            prerequisite_task_ids=original.prerequisite_task_ids,
         )
 
     def decide_output(

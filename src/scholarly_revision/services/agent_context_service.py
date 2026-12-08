@@ -12,6 +12,8 @@ from scholarly_revision.models.agent_context import (
 )
 from scholarly_revision.models.agent_task import AgentTask, AgentTaskType
 from scholarly_revision.domain_registration import DOMAIN_KEY, domain_snapshot
+from scholarly_revision.services.agent_dependencies import prerequisite_runs
+from scholarly_revision.services.agent_run_registry import AgentRunRegistry
 from scholarly_revision.services.project_memory_service import MEMORY_CONTEXT_KEY, ProjectMemoryStore
 from scholarly_revision.services.config_loader import load_project_manifest
 from scholarly_revision.services.gap_analysis_service import read_json
@@ -115,6 +117,7 @@ class AgentContextService:
         domain_pack_id: str | None = None,
         memory_revisions: dict[str, int] | None = None,
     ) -> AgentContextManifest:
+        dependencies = prerequisite_runs(AgentRunRegistry(self.root), task) if task.prerequisite_task_ids else {}
         guidance = domain_snapshot(domain_pack_id) if domain_pack_id is not None else None
         if custom_payload is not None and DOMAIN_KEY in custom_payload:
             raise ValueError('reserved domain guidance key; select a registered domain pack instead')
@@ -330,6 +333,6 @@ class AgentContextService:
             references_included=references,
             exclusions=exclusions, redactions=redactions,
             total_character_count=len(serialized),
-            input_file_hashes=hashes, transmitted_payload=redacted,
+            input_file_hashes=hashes, prerequisite_runs=dependencies, transmitted_payload=redacted,
             custom_context_author_approved=custom_context_author_approved,
         )

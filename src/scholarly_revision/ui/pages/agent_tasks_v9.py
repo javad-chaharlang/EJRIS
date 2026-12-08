@@ -23,6 +23,7 @@ from scholarly_revision.skill_registration import SKILL_ID, manuscript_skill_reg
 from scholarly_revision.domain_registration import DOMAIN_KEY, manuscript_domain_registry
 from scholarly_revision.services.project_memory_service import MEMORY_CONTEXT_KEY, MAX_CONTEXT_NOTES, ProjectMemoryStore
 from scholarly_revision.services.agent_context_service import validate_memory_context
+from scholarly_revision.services.agent_dependencies import prerequisite_runs, validate_prerequisite_snapshot
 from scholarly_revision.ui.i18n import is_rtl
 from scholarly_revision.ui.state import redact_exception
 from scholarly_revision.workflows.agent_assisted_workflow import AgentAssistedWorkflow
@@ -148,6 +149,11 @@ def render(orchestrator, project_root, actor) -> None:
         selected_elements = st.multiselect(
             'Source paragraph or element IDs', element_ids, key=f'agent_create_elements_{scope}',
         )
+        prerequisite_ids = st.multiselect('پیش‌نیاز وظایف' if fa else 'Prerequisite tasks',
+                                         [item.task_id for item in tasks], max_selections=16,
+                                         key=f'agent_prerequisites_{scope}')
+        st.caption('پیش‌نیازها باید وارد پروژه شده باشند؛ خروجی آن‌ها خودکار ارسال نمی‌شود.' if fa else
+                   'Prerequisites must be imported; their outputs are not automatically transmitted.')
         policy = st.selectbox(
             'Context policy', [item.value for item in ContextPolicy],
             key=f'agent_create_policy_{scope}',
@@ -163,6 +169,7 @@ def render(orchestrator, project_root, actor) -> None:
                 related_comment_ids=selected_comments,
                 related_action_ids=selected_actions,
                 source_element_ids=selected_elements, context_policy=policy,
+                prerequisite_task_ids=prerequisite_ids,
             )
             st.success(f'Created {task.task_id}.')
         except Exception as exc:
@@ -176,6 +183,7 @@ def render(orchestrator, project_root, actor) -> None:
         [{
             'task_id': item.task_id, 'task_type': item.task_type.value,
             'related_comments': item.related_comment_ids, 'status': item.status.value,
+            'prerequisites': item.prerequisite_task_ids,
             'updated_at': item.updated_at,
         } for item in tasks],
         key=f'agent_task_registry_{scope}',
@@ -222,6 +230,23 @@ def render(orchestrator, project_root, actor) -> None:
                 'Recovery: inspect raw output and audit metadata, then cancel or use '
                 'Retry with Instruction. Interrupted runs never resume automatically.'
             )
+        dependency_ready = True
+        dependency_current = True
+        if task.prerequisite_task_ids or (context and context.prerequisite_runs):
+            with st.expander('پیش‌نیازها' if fa else 'Task prerequisites', expanded=True):
+                st.write(task.prerequisite_task_ids)
+                try:
+                    resolved = prerequisite_runs(local_registry, task)
+                    st.json(resolved, expanded=False)
+                except (OSError, ValueError, RuntimeError) as exc:
+                    dependency_ready = False
+                    st.warning(redact_exception(exc))
+                if dependency_ready and context is not None:
+                    try:
+                        validate_prerequisite_snapshot(local_registry, task, context.prerequisite_runs)
+                    except (OSError, ValueError, RuntimeError) as exc:
+                        dependency_current = False
+                        st.warning(redact_exception(exc))
         packs = manuscript_domain_registry().packs(skill_id=SKILL_ID)
         pack_ids = ['none', *[pack.id for pack in packs]]
         previous_pack = (context.transmitted_payload.get(DOMAIN_KEY, {}).get('id')
@@ -279,7 +304,7 @@ def render(orchestrator, project_root, actor) -> None:
         with st.container(horizontal=True):
             if st.button(
                 'Prepare Context', icon=':material/package_2:',
-                disabled=task.status not in {
+                disabled=not dependency_ready or task.status not in {
                     AgentTaskStatus.CREATED,
                     AgentTaskStatus.WAITING_FOR_TRANSMISSION_APPROVAL,
                     AgentTaskStatus.CONTEXT_READY,
@@ -349,6 +374,7 @@ def render(orchestrator, project_root, actor) -> None:
                 'references included': context.references_included,
                 'exclusions': context.exclusions, 'redactions': context.redactions,
                 'input file hashes': context.input_file_hashes,
+                'local prerequisite runs (not transmitted)': context.prerequisite_runs,
                 'exact transmitted payload': context.transmitted_payload,
             }, expanded=False)
             confirmed = st.checkbox(
@@ -386,7 +412,7 @@ def render(orchestrator, project_root, actor) -> None:
                         task.status is not AgentTaskStatus.WAITING_FOR_TRANSMISSION_APPROVAL
                         or not confirmed or not actor.strip()
                         or context_hash != task.context_manifest_sha256 or not memory_current
-                        or memory_selection_dirty
+                        or memory_selection_dirty or not dependency_ready or not dependency_current
                     ),
                     key=f'approve_transmission_{task_id}',
                 ):
@@ -418,7 +444,7 @@ def render(orchestrator, project_root, actor) -> None:
             'Run with Codex', icon=':material/play_arrow:', type='primary',
             disabled=(task.status is not AgentTaskStatus.CONTEXT_READY or not context_hash
                       or context_hash != task.context_manifest_sha256 or not memory_current
-                      or memory_selection_dirty),
+                      or memory_selection_dirty or not dependency_ready or not dependency_current),
             key=f'run_codex_{task_id}',
         ):
             try:

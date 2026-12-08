@@ -15,6 +15,7 @@ from scholarly_revision.services.codex_provider import CodexProvider
 from scholarly_revision.models.agent_run import AgentRunStatus
 from scholarly_revision.models.agent_context import AgentContextManifest
 from scholarly_revision.services.agent_context_service import validate_memory_context
+from scholarly_revision.services.agent_dependencies import validate_prerequisite_snapshot
 from scholarly_revision.tools.prompt_package_builder import build_prompt_package
 from scholarly_revision.models.agent_task import AgentTaskStatus
 from scholarly_revision.services.agent_output_validation_service import (
@@ -123,6 +124,7 @@ class AgentWorkerService:
             if saved_context != context:
                 raise ValueError('queued context differs from approved context')
             validate_memory_context(self.root, context.transmitted_payload)
+            validate_prerequisite_snapshot(self.registry, task, context.prerequisite_runs)
             package = build_prompt_package(task, context)
             prompt = (run_dir / 'prompt.txt').read_text(encoding='utf-8')
             if (run.prompt_sha256 != package.sha256 or prompt != package.text
@@ -187,6 +189,7 @@ class AgentWorkerService:
         try:
             try:
                 validate_memory_context(self.root, context.transmitted_payload)
+                validate_prerequisite_snapshot(self.registry, self.registry.load_task(task_id), context.prerequisite_runs)
             except (OSError, ValueError, RuntimeError) as exc:
                 raise ProviderError('SOURCE_HASH_MISMATCH', str(exc)) from exc
             result = provider.execute(

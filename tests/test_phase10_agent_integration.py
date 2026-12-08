@@ -635,3 +635,85 @@ def test_agent_monitor_unapplied_memory_selection_blocks_transmission(project, f
     app.multiselect(key=notes.key).set_value([]).run()
     assert run().disabled
     assert service.registry.load_context(task.task_id) == context
+
+
+def _dependent_note(service, prerequisite_ids):
+    return service.create_task(task_type=AgentTaskType.GENERAL_RESEARCH_NOTE,
+        purpose='Anonymous dependent note', created_by='Synthetic Author',
+        prerequisite_task_ids=prerequisite_ids)
+
+
+def _import_prerequisite(project):
+    from ejris.core import MockProvider
+    from scholarly_revision.models.agent_run import AgentAuthorDecision
+    from scholarly_revision.services.agent_worker_service import AgentWorkerService
+    service, task, _, comment = _prepared_gap(project)
+    service.transmission_decision(task.task_id, TransmissionDecision.APPROVE_TRANSMISSION, actor='Synthetic Author')
+    run = service.queue(task.task_id, actor='Synthetic Author')
+    provider = MockProvider(json.dumps({'assessments': [{
+        'comment_id': comment['comment_id'], 'original_comment': comment['original_comment'],
+        'coverage_status': 'NOT_ADDRESSED', 'interpretation': 'Synthetic review.',
+    }]}))
+    assert AgentWorkerService(project, provider=provider).run(task.task_id) == 0
+    service.decide_output(task.task_id, AgentAuthorDecision.APPROVE_IMPORT, actor='Synthetic Author')
+    service.mark_imported(task.task_id, actor='Synthetic Author')
+    return service, task, run
+
+
+def test_pending_prerequisite_blocks_context_and_unknown_is_rejected(project):
+    service, task, _, _ = _prepared_gap(project)
+    before = len(service.registry.tasks())
+    with pytest.raises(ValueError, match='prerequisite artifact missing'):
+        _dependent_note(service, ['TASK-UNKNOWN000'])
+    assert len(service.registry.tasks()) == before
+    dependent = _dependent_note(service, [task.task_id])
+    with pytest.raises(ValueError, match='prerequisite not imported'):
+        service.prepare_context(dependent.task_id)
+    assert service.registry.load_task(dependent.task_id).status is AgentTaskStatus.CREATED
+
+
+def test_imported_prerequisite_snapshot_stays_local(project):
+    service, task, run = _import_prerequisite(project)
+    dependent = _dependent_note(service, [task.task_id])
+    context = service.prepare_context(dependent.task_id)
+    assert context.prerequisite_runs == {task.task_id: run.run_id}
+    assert run.run_id not in json.dumps(context.transmitted_payload)
+    service.transmission_decision(dependent.task_id, TransmissionDecision.APPROVE_TRANSMISSION, actor='Synthetic Author')
+    queued = service.queue(dependent.task_id, actor='Synthetic Author')
+    assert run.run_id not in (service.registry.run_dir(queued.run_id) / 'prompt.txt').read_text()
+
+
+@pytest.mark.parametrize('when', ['approval', 'queue', 'worker'])
+def test_invalidated_prerequisite_blocks_dependent_gates(project, when):
+    from ejris.core import MockProvider
+    from scholarly_revision.services.agent_worker_service import AgentWorkerService
+    service, task, run = _import_prerequisite(project)
+    dependent = _dependent_note(service, [task.task_id])
+    service.prepare_context(dependent.task_id)
+    if when != 'approval':
+        service.transmission_decision(dependent.task_id, TransmissionDecision.APPROVE_TRANSMISSION, actor='Synthetic Author')
+    if when == 'worker':
+        queued = service.queue(dependent.task_id, actor='Synthetic Author')
+    record = service.registry.load_run(run.run_id)
+    service.registry.save_run(record.model_copy(update={'validation_passed': False}))
+    if when == 'approval':
+        with pytest.raises(ValueError, match='prerequisite import'):
+            service.transmission_decision(dependent.task_id, TransmissionDecision.APPROVE_TRANSMISSION, actor='Synthetic Author')
+    elif when == 'queue':
+        with pytest.raises(ValueError, match='prerequisite import'):
+            service.queue(dependent.task_id, actor='Synthetic Author')
+    else:
+        provider = MockProvider('{}')
+        assert AgentWorkerService(project, provider=provider).run(dependent.task_id) == 2
+        assert provider.calls == 0
+        assert service.registry.load_run(queued.run_id).failure_code == 'SOURCE_HASH_MISMATCH'
+
+
+def test_retry_retains_dependencies(project):
+    service, task, _, _ = _prepared_gap(project)
+    dependent = _dependent_note(service, [task.task_id])
+    service.cancel(dependent.task_id, actor='Synthetic Author')
+    retry = service.retry(dependent.task_id, instruction='Retry anonymous task', actor='Synthetic Author')
+    assert retry.prerequisite_task_ids == [task.task_id]
+    with pytest.raises(ValueError, match='prerequisite not imported'):
+        service.prepare_context(retry.task_id)
