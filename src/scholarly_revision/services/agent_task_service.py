@@ -16,6 +16,7 @@ from scholarly_revision.models.agent_task import (
 from scholarly_revision.services.agent_context_service import AgentContextService
 from scholarly_revision.services.agent_run_registry import AgentRunRegistry
 from scholarly_revision.services.project_state_service import ProjectStateService
+from scholarly_revision.skill_registration import SKILL_ID, manuscript_skill_registry
 from scholarly_revision.tools.prompt_package_builder import (
     PROMPT_VERSION, build_prompt_package, output_schema_for,
 )
@@ -96,6 +97,7 @@ class AgentTaskService:
         if not settings.allow_semantic_tasks:
             raise PermissionError('semantic tasks are disabled in Agent Settings')
         kind = AgentTaskType(task_type)
+        manuscript_skill_registry().require_semantic_task(SKILL_ID, kind.value)
         comments = list(related_comment_ids or [])
         actions = list(related_action_ids or [])
         elements = list(source_element_ids or [])
@@ -209,6 +211,7 @@ class AgentTaskService:
             raise PermissionError('Run with Codex requires explicit transmission approval')
         if task.transmission_decision is not TransmissionDecision.APPROVE_TRANSMISSION:
             raise PermissionError('APPROVE_TRANSMISSION was not recorded')
+        manuscript_skill_registry().require_semantic_task(SKILL_ID, task.task_type.value)
         context = self._checked_context(task)
         prompt = build_prompt_package(task, context)
         now = datetime.now(UTC)

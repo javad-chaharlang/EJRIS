@@ -49,3 +49,7 @@ At the snapshot, main remained v0.4.0 and the v0.6 candidate was in a draft PR. 
 - Blocked: required evidence, approval or verification is unresolved.
 
 Update implementation status only from actual code/test evidence. Do not conflate Architecture V1.0 with a software v1.0 release.
+
+## Incremental M2 implementation
+
+`src/ejris/core/skills.py`: strict `SkillManifest`, `SkillPermissions`, `SkillGovernance`, `SkillRegistry`; no manuscript, UI or provider dependency. `src/scholarly_revision/skill_manifest.json` and `skill_registration.py`: explicit packaged manuscript composition adapter. AgentTaskService creation/queue checks declared capability; Agent Monitor reads the manifest. Existing standalone skill remains authoritative for scientific policy. Independent registration test is not a second executable skill. CI and further migration pending.

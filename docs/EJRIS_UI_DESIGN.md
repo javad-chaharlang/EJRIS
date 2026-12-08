@@ -62,3 +62,7 @@ Show project-specific recorded, active, human-review and imported task counts. S
 ## Knowledge & Memory Center — initial local implementation
 
 System navigation includes a bilingual project-only note workspace with count metrics, category/search filters, explicit create/edit/delete and JSON export. Form identity is scoped to project and record revision. Notes are not evidence and are not automatically provided to agents. No vector or external retrieval. Full responsive visual acceptance remains pending.
+
+### Registered skill inventory
+
+Agent Monitor displays the installed manuscript skill identity, manifest version, core API and declared capability list; semantic task options come from the validated adapter manifest. A declaration is not a permission grant or scientific approval. EN/FA inventory labels added; full visual review pending.

@@ -19,6 +19,8 @@ from scholarly_revision.services.real_project_checklist_service import (
     RealProjectChecklistService,
 )
 from scholarly_revision.ui.components import page_title
+from scholarly_revision.skill_registration import SKILL_ID, manuscript_skill_registry
+from scholarly_revision.ui.i18n import is_rtl
 from scholarly_revision.ui.state import redact_exception
 from scholarly_revision.workflows.agent_assisted_workflow import AgentAssistedWorkflow
 
@@ -94,6 +96,12 @@ def render(orchestrator, project_root, actor) -> None:
     service = AgentTaskService(root)
     registry = service.registry
     settings = service.settings
+    skill = manuscript_skill_registry().get(SKILL_ID)
+    fa = is_rtl(st.session_state)
+    with st.expander('مهارت ثبت‌شده' if fa else 'Registered skill'):
+        st.write(f'{skill.title} · v{skill.version} · Core API {skill.core_api}')
+        st.caption('این فهرست قابلیت‌ها مجوز اجرای عملیات نیست.' if fa else 'Capability declarations do not authorize execution.')
+        st.write(list(skill.capabilities))
     registry.recover_interrupted(stale_seconds=settings.abandoned_run_seconds)
     with st.container(horizontal=True):
         st.badge('Local storage', icon=':material/save:', color='green')
@@ -120,7 +128,7 @@ def render(orchestrator, project_root, actor) -> None:
     comment_ids, action_ids, element_ids = _project_options(root)
     with st.form(f'create_agent_task_{scope}', border=True):
         task_type = st.selectbox(
-            'Task type', [item.value for item in AgentTaskType],
+            'Task type', list(skill.semantic_tasks),
             key=f'agent_create_type_{scope}',
         )
         purpose = st.text_area(
