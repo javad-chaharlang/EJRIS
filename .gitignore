@@ -93,3 +93,10 @@ vector_db/
 *.pdf
 *.tex
 !tests/fixtures/synthetic_*.docx
+
+# Local research memory and explicit private exports
+*.sqlite3
+*.sqlite3-journal
+*.sqlite3-wal
+*.sqlite3-shm
+research-memory.json

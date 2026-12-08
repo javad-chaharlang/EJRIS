@@ -36,6 +36,7 @@ PAGE_SPECS = (
     PageSpec('final_release', 'Final Release', 'final_release', 'Release', ICONS['final_release'], 'final-release'),
     PageSpec('audit_timeline', 'Audit Timeline', 'audit_timeline', 'Release', ICONS['audit_timeline'], 'audit-timeline'),
     PageSpec('agent_tasks', 'Agent Tasks', 'agent_tasks', 'System', ICONS['agent_tasks'], 'agent-tasks'),
+    PageSpec('knowledge_memory', 'Knowledge & Memory', 'knowledge_memory', 'System', ':material/library_books:', 'knowledge-memory'),
     PageSpec('settings', 'Settings', 'settings', 'System', ICONS['settings'], 'settings', False),
 )
 
@@ -43,7 +44,7 @@ PAGE_SPECS = (
 # extensions such as Agent Tasks are represented in PAGE_SPECS and the live
 # navigation without changing the established workflow tuple.
 NAVIGATION_ORDER = tuple(
-    spec.title for spec in PAGE_SPECS if spec.key != 'agent_tasks'
+    spec.title for spec in PAGE_SPECS if spec.key not in {'agent_tasks', 'knowledge_memory'}
 )
 NAVIGATION_GROUPS = tuple(dict.fromkeys(spec.group for spec in PAGE_SPECS))
 
@@ -70,6 +71,7 @@ PAGE_MIN_STATE = {
     'final_release': ProjectState.READY_FOR_RELEASE,
     'audit_timeline': ProjectState.NEW,
     'agent_tasks': ProjectState.NEW,
+    'knowledge_memory': ProjectState.NEW,
 }
 
 

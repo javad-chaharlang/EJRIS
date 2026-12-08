@@ -58,3 +58,7 @@ Separate historical responses from a current passing verification; use real coun
 ## Agent Monitor increment
 
 Show project-specific recorded, active, human-review and imported task counts. Scope creation and selection widgets to the project; display task purpose, retry instruction and exact context fingerprint. Review checkbox is scoped to the current context snapshot. No provider execution is initiated by passive review. Backend rejects changed queued artifacts. Visual and localization acceptance pending.
+
+## Knowledge & Memory Center — initial local implementation
+
+System navigation includes a bilingual project-only note workspace with count metrics, category/search filters, explicit create/edit/delete and JSON export. Form identity is scoped to project and record revision. Notes are not evidence and are not automatically provided to agents. No vector or external retrieval. Full responsive visual acceptance remains pending.

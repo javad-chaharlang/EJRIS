@@ -27,7 +27,7 @@ from scholarly_revision.ui.theme import apply_theme
 # Compatibility map retained for integrations that predate the System-level
 # Agent Tasks workspace. Live navigation is built from PAGE_SPECS below.
 PAGES = {
-    spec.title: spec.module for spec in PAGE_SPECS if spec.key != 'agent_tasks'
+    spec.title: spec.module for spec in PAGE_SPECS if spec.key not in {'agent_tasks', 'knowledge_memory'}
 }
 V9_PAGE_KEYS = {
     'dashboard', 'new_project', 'input_files', 'reviewer_comments',
