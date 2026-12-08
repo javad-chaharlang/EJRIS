@@ -515,3 +515,82 @@ def test_custom_payload_cannot_impersonate_domain_pack(project):
     with pytest.raises(ValueError, match='reserved domain guidance'):
         service.prepare_context(task.task_id, custom_payload={DOMAIN_KEY: {}},
                                 custom_context_approved=True)
+
+
+@pytest.mark.parametrize('when', ['before_approval', 'before_queue', 'before_execution'])
+def test_selected_memory_change_or_deletion_blocks_dependent_task(project, monkeypatch, when):
+    from scholarly_revision.services.project_memory_service import ProjectMemoryStore, MEMORY_CONTEXT_KEY
+    from scholarly_revision.services import agent_worker_service as worker
+    from ejris.core import MockProvider
+    store = ProjectMemoryStore(project)
+    selected = store.create(kind='METHOD_NOTE', title='Anonymous method', body='Synthetic observation', actor='Synthetic Author')
+    other = store.create(kind='PREFERENCE', title='Unselected', body='Unselected synthetic text', actor='Synthetic Author')
+    service, task, original, _ = _prepared_gap(project)
+    assert MEMORY_CONTEXT_KEY not in original.transmitted_payload
+    context = service.prepare_context(task.task_id, memory_revisions={selected: 1})
+    snapshot = context.transmitted_payload[MEMORY_CONTEXT_KEY]
+    assert snapshot['scientific_evidence'] is False
+    assert [row['memory_id'] for row in snapshot['records']] == [selected]
+    assert 'created_by' not in snapshot['records'][0]
+    assert other not in json.dumps(context.transmitted_payload)
+    if when != 'before_approval':
+        service.transmission_decision(task.task_id, TransmissionDecision.APPROVE_TRANSMISSION, actor='Synthetic Author')
+    if when == 'before_execution':
+        run = service.queue(task.task_id, actor='Synthetic Author')
+    if when == 'before_queue':
+        store.delete(selected, expected_version=1, actor='Synthetic Author')
+    else:
+        store.update(selected, expected_version=1, kind='METHOD_NOTE', title='Changed', body='Changed synthetic note', actor='Synthetic Author')
+    if when == 'before_approval':
+        with pytest.raises(ValueError, match='memory changed'):
+            service.transmission_decision(task.task_id, TransmissionDecision.APPROVE_TRANSMISSION, actor='Synthetic Author')
+    elif when == 'before_queue':
+        with pytest.raises(ValueError, match='memory changed'):
+            service.queue(task.task_id, actor='Synthetic Author')
+    else:
+        provider = MockProvider('{}')
+        assert worker.AgentWorkerService(project, provider=provider).run(task.task_id) == 2
+        assert provider.calls == 0
+        assert service.registry.load_run(run.run_id).failure_code == 'SOURCE_HASH_MISMATCH'
+
+
+def test_unselected_memory_change_does_not_invalidate_selected_context(project):
+    from scholarly_revision.services.project_memory_service import ProjectMemoryStore, MEMORY_CONTEXT_KEY
+    store = ProjectMemoryStore(project)
+    selected = store.create(kind='METHOD_NOTE', title='Anonymous', body='Contact person@example.org', actor='Synthetic Author')
+    other = store.create(kind='PREFERENCE', title='Other', body='Synthetic', actor='Synthetic Author')
+    service, task, _, _ = _prepared_gap(project)
+    prepared = service.prepare_context(task.task_id, memory_revisions={selected: 1})
+    assert prepared.transmitted_payload[MEMORY_CONTEXT_KEY]['records'][0]['body'] == 'Contact [REDACTED]'
+    store.delete(other, expected_version=1, actor='Synthetic Author')
+    service.transmission_decision(task.task_id, TransmissionDecision.APPROVE_TRANSMISSION, actor='Synthetic Author')
+    run = service.queue(task.task_id, actor='Synthetic Author')
+    prompt = (service.registry.run_dir(run.run_id) / 'prompt.txt').read_text()
+    assert 'PROJECT MEMORY:' in prompt and 'person@example.org' not in prompt
+
+
+def test_custom_context_cannot_inject_reserved_memory(project):
+    from scholarly_revision.services.project_memory_service import MEMORY_CONTEXT_KEY
+    service = AgentTaskService(project)
+    task = service.create_task(task_type=AgentTaskType.GENERAL_RESEARCH_NOTE, purpose='Synthetic check',
+        created_by='Synthetic Author', context_policy=ContextPolicy.CUSTOM_AUTHOR_APPROVED_CONTEXT)
+    with pytest.raises(ValueError, match='reserved project memory'):
+        service.prepare_context(task.task_id, custom_payload={MEMORY_CONTEXT_KEY: {}}, custom_context_approved=True)
+
+
+def test_memory_selection_is_bounded_and_project_local(project):
+    from scholarly_revision.services.project_memory_service import ProjectMemoryStore
+    other_root = project.parent / 'anonymous_other_project'
+    (other_root / 'working').mkdir(parents=True)
+    foreign = ProjectMemoryStore(other_root).create(kind='GENERAL_NOTE', title='Foreign', body='Synthetic', actor='Synthetic Author')
+    service, task, original, _ = _prepared_gap(project)
+    with pytest.raises(ValueError, match='memory'):
+        service.prepare_context(task.task_id, memory_revisions={foreign: 1})
+    local = ProjectMemoryStore(project)
+    ids = [local.create(kind='GENERAL_NOTE', title='Anonymous', body='Synthetic', actor='Synthetic Author') for _ in range(4)]
+    with pytest.raises(ValueError, match='three'):
+        service.prepare_context(task.task_id, memory_revisions=dict.fromkeys(ids, 1))
+    long = local.create(kind='GENERAL_NOTE', title='Long', body='x'*12001, actor='Synthetic Author')
+    with pytest.raises(ValueError, match='12000'):
+        service.prepare_context(task.task_id, memory_revisions={long: 1})
+    assert service.registry.load_context(task.task_id) == original

@@ -21,6 +21,8 @@ from scholarly_revision.services.real_project_checklist_service import (
 from scholarly_revision.ui.components import page_title
 from scholarly_revision.skill_registration import SKILL_ID, manuscript_skill_registry
 from scholarly_revision.domain_registration import DOMAIN_KEY, manuscript_domain_registry
+from scholarly_revision.services.project_memory_service import MEMORY_CONTEXT_KEY, MAX_CONTEXT_NOTES, ProjectMemoryStore
+from scholarly_revision.services.agent_context_service import validate_memory_context
 from scholarly_revision.ui.i18n import is_rtl
 from scholarly_revision.ui.state import redact_exception
 from scholarly_revision.workflows.agent_assisted_workflow import AgentAssistedWorkflow
@@ -235,6 +237,36 @@ def render(orchestrator, project_root, actor) -> None:
                 st.write(f'{pack.title} · v{pack.version}')
                 for check in pack.checks:
                     st.write(check.guidance)
+        memory_current = True
+        if context is not None:
+            try:
+                validate_memory_context(root, context.transmitted_payload)
+            except (OSError, ValueError, RuntimeError) as exc:
+                memory_current = False
+                st.warning(redact_exception(exc))
+        selected_memory = {}
+        with st.expander('حافظه پژوهشی اختیاری' if fa else 'Optional project memory'):
+            st.caption('فقط یادداشت‌های انتخاب‌شده پس از تأیید زمینه ارسال می‌شوند.' if fa else
+                       'Only explicitly selected notes enter the reviewed context. Notes are not evidence.')
+            try:
+                notes = ProjectMemoryStore(root).records()
+            except Exception as exc:
+                notes = []
+                st.error(redact_exception(exc))
+            options = {f"{row['memory_id']} · v{row['version']} · {row['title']}": row for row in notes}
+            recorded = (context.transmitted_payload.get(MEMORY_CONTEXT_KEY, {}).get('records', [])
+                        if context else [])
+            prior = {(row['memory_id'], row['version']) for row in recorded
+                     if isinstance(row, dict) and 'memory_id' in row and 'version' in row}
+            chosen = st.multiselect('انتخاب نسخه یادداشت' if fa else 'Select note revisions',
+                                    list(options), default=[key for key, row in options.items()
+                                        if (row['memory_id'], row['version']) in prior],
+                                    max_selections=MAX_CONTEXT_NOTES,
+                                    key=f'memory_context_{scope}_{task_id}',
+                                    disabled=task.status not in {AgentTaskStatus.CREATED, AgentTaskStatus.WAITING_FOR_TRANSMISSION_APPROVAL, AgentTaskStatus.CONTEXT_READY})
+            selected_memory = {options[key]['memory_id']: options[key]['version']
+                               for key in chosen if key in options}
+            st.caption('Maximum 3 notes / 12,000 characters. Reprepare and review to change selection.')
         with st.container(horizontal=True):
             if st.button(
                 'Prepare Context', icon=':material/package_2:',
@@ -246,7 +278,8 @@ def render(orchestrator, project_root, actor) -> None:
                 key=f'prepare_{task_id}',
             ):
                 try:
-                    local_service.prepare_context(task_id, domain_pack_id=None if selected_pack == 'none' else selected_pack)
+                    local_service.prepare_context(task_id, domain_pack_id=None if selected_pack == 'none' else selected_pack,
+                                                  memory_revisions=selected_memory)
                     st.rerun(scope='fragment')
                 except Exception as exc:
                     st.error(redact_exception(exc))
@@ -343,7 +376,7 @@ def render(orchestrator, project_root, actor) -> None:
                     disabled=(
                         task.status is not AgentTaskStatus.WAITING_FOR_TRANSMISSION_APPROVAL
                         or not confirmed or not actor.strip()
-                        or context_hash != task.context_manifest_sha256
+                        or context_hash != task.context_manifest_sha256 or not memory_current
                     ),
                     key=f'approve_transmission_{task_id}',
                 ):
@@ -374,7 +407,7 @@ def render(orchestrator, project_root, actor) -> None:
         if st.button(
             'Run with Codex', icon=':material/play_arrow:', type='primary',
             disabled=(task.status is not AgentTaskStatus.CONTEXT_READY or not context_hash
-                      or context_hash != task.context_manifest_sha256),
+                      or context_hash != task.context_manifest_sha256 or not memory_current),
             key=f'run_codex_{task_id}',
         ):
             try:

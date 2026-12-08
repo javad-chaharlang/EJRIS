@@ -13,7 +13,7 @@ from scholarly_revision.models.agent_run import AgentAuthorDecision, AgentRun, A
 from scholarly_revision.models.agent_task import (
     AgentTask, AgentTaskPriority, AgentTaskStatus, AgentTaskType, TransmissionDecision,
 )
-from scholarly_revision.services.agent_context_service import AgentContextService
+from scholarly_revision.services.agent_context_service import AgentContextService, validate_memory_context
 from scholarly_revision.services.agent_run_registry import AgentRunRegistry
 from scholarly_revision.services.project_state_service import ProjectStateService
 from scholarly_revision.skill_registration import SKILL_ID, manuscript_skill_registry
@@ -130,6 +130,7 @@ class AgentTaskService:
         self, task_id: str, *, custom_payload: dict[str, Any] | None = None,
         custom_context_approved: bool = False,
         domain_pack_id: str | None = None,
+        memory_revisions: dict[str, int] | None = None,
     ) -> AgentContextManifest:
         task = self.registry.load_task(task_id)
         if task.status not in {
@@ -141,6 +142,7 @@ class AgentTaskService:
             task, custom_payload=custom_payload,
             custom_context_author_approved=custom_context_approved,
             domain_pack_id=domain_pack_id,
+            memory_revisions=memory_revisions,
         )
         path = self.registry.save_context(context)
         digest = hashlib.sha256(path.read_bytes()).hexdigest()
@@ -207,6 +209,7 @@ class AgentTaskService:
         if expected_context_sha256 is not None and digest != expected_context_sha256:
             raise ValueError('reviewed context changed; review it again')
         validate_domain_snapshot(context.transmitted_payload)
+        validate_memory_context(self.root, context.transmitted_payload)
         return context
 
     def queue(self, task_id: str, *, actor: str) -> AgentRun:

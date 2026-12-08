@@ -61,3 +61,7 @@ Update implementation status only from actual code/test evidence. Do not conflat
 ### Domain guidance increment
 
 `src/ejris/core/domains.py` provides validated immutable domain manifests and compatible registry. `src/scholarly_revision/domain_registration.py` and packaged `domain_packs.json` provide explicit trusted composition and exact snapshot validation. Agent context preparation opt-in, reviewed hash and prompt generation retain existing transmission gates. No domain pack grants permissions or evidence authority. CI pending.
+
+### Project memory retrieval increment
+
+`services/project_memory_service.py::selected_records` resolves explicit bounded revisions; `services/agent_context_service.py` creates and revalidates redacted note snapshots. Existing approval and provider worker enforce freshness. Notes remain non-evidence; no vector index or cross-project retrieval. CI pending.

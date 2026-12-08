@@ -14,6 +14,7 @@ from ejris.core.providers import ModelProvider, ProviderError
 from scholarly_revision.services.codex_provider import CodexProvider
 from scholarly_revision.models.agent_run import AgentRunStatus
 from scholarly_revision.models.agent_context import AgentContextManifest
+from scholarly_revision.services.agent_context_service import validate_memory_context
 from scholarly_revision.tools.prompt_package_builder import build_prompt_package
 from scholarly_revision.models.agent_task import AgentTaskStatus
 from scholarly_revision.services.agent_output_validation_service import (
@@ -121,6 +122,7 @@ class AgentWorkerService:
             saved_context = AgentContextManifest.model_validate_json((run_dir / 'context_manifest.json').read_bytes())
             if saved_context != context:
                 raise ValueError('queued context differs from approved context')
+            validate_memory_context(self.root, context.transmitted_payload)
             package = build_prompt_package(task, context)
             prompt = (run_dir / 'prompt.txt').read_text(encoding='utf-8')
             if (run.prompt_sha256 != package.sha256 or prompt != package.text
@@ -183,6 +185,10 @@ class AgentWorkerService:
             os.close(descriptor)
             temporary_last_message = Path(temporary_name)
         try:
+            try:
+                validate_memory_context(self.root, context.transmitted_payload)
+            except (OSError, ValueError, RuntimeError) as exc:
+                raise ProviderError('SOURCE_HASH_MISMATCH', str(exc)) from exc
             result = provider.execute(
                 prompt=prompt, working_directory=run_dir,
                 output_schema_path=run_dir / 'output_schema.json',

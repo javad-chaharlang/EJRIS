@@ -13,6 +13,9 @@ from typing import Iterator
 
 MEMORY_KINDS = ('GENERAL_NOTE', 'PREFERENCE', 'METHOD_NOTE', 'WORKFLOW_LESSON', 'TERMINOLOGY')
 DATABASE_NAME = 'research_memory.sqlite3'
+MEMORY_CONTEXT_KEY = 'ejris_project_memory'
+MAX_CONTEXT_NOTES = 3
+MAX_CONTEXT_CHARACTERS = 12000
 
 
 class MemoryConflict(ValueError):
@@ -101,6 +104,32 @@ class ProjectMemoryStore:
         term = query.strip().casefold()
         return [row for row in rows if (kind is None or row['kind'] == kind)
                 and (not term or term in ' '.join((row['memory_id'], row['title'], row['body'])).casefold())]
+
+    def selected_records(self, revisions: dict[str, int]) -> list[dict]:
+        """Resolve only explicitly requested revisions in one read snapshot."""
+        if not isinstance(revisions, dict) or len(revisions) > MAX_CONTEXT_NOTES:
+            raise ValueError('select at most three project memory revisions')
+        for identity, version in revisions.items():
+            _identity(identity, version)
+        if not revisions:
+            return []
+        self._check_path()
+        if not self.path.exists():
+            raise MemoryConflict('selected project memory no longer exists')
+        placeholders = ','.join('?' for _ in revisions)
+        try:
+            with self._connect() as connection:
+                rows = [dict(row) for row in connection.execute(
+                    'SELECT memory_id, version, kind, title, body FROM memory '
+                    + f'WHERE memory_id IN ({placeholders}) ORDER BY memory_id',
+                    tuple(sorted(revisions)))]
+        except sqlite3.Error as exc:
+            raise ValueError('selected project memory is unreadable') from exc
+        if {row['memory_id']: row['version'] for row in rows} != revisions:
+            raise MemoryConflict('selected project memory changed or is missing; select current revisions')
+        if sum(len(row['title']) + len(row['body']) for row in rows) > MAX_CONTEXT_CHARACTERS:
+            raise ValueError('selected project memory exceeds the 12000-character limit')
+        return rows
 
     def create(self, *, kind: str, title: str, body: str, actor: str) -> str:
         kind, title, body, actor = _fields(kind, title, body, actor)

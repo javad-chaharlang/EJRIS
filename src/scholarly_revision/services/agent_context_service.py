@@ -12,6 +12,7 @@ from scholarly_revision.models.agent_context import (
 )
 from scholarly_revision.models.agent_task import AgentTask, AgentTaskType
 from scholarly_revision.domain_registration import DOMAIN_KEY, domain_snapshot
+from scholarly_revision.services.project_memory_service import MEMORY_CONTEXT_KEY, ProjectMemoryStore
 from scholarly_revision.services.config_loader import load_project_manifest
 from scholarly_revision.services.gap_analysis_service import read_json
 from scholarly_revision.services.project_workspace import sha256_file
@@ -46,6 +47,35 @@ def redact_sensitive(value: Any) -> tuple[Any, list[str]]:
                 redactions.append(f'{label} redacted')
         return item
     return visit(value), list(dict.fromkeys(redactions))
+
+def memory_context_snapshot(root: Path, revisions: dict[str, int]) -> tuple[dict, list[str]]:
+    rows = ProjectMemoryStore(root).selected_records(revisions)
+    records, redactions = [], []
+    for row in rows:
+        cleaned, removed = redact_sensitive({'title': row['title'], 'body': row['body']})
+        records.append({'memory_id': row['memory_id'], 'version': row['version'],
+                        'kind': row['kind'], **cleaned})
+        redactions.extend(removed)
+    return {'scope': 'PROJECT', 'scientific_evidence': False, 'records': records}, redactions
+
+
+def validate_memory_context(root: Path, payload: dict) -> None:
+    if MEMORY_CONTEXT_KEY not in payload:
+        return
+    snapshot = payload[MEMORY_CONTEXT_KEY]
+    if not isinstance(snapshot, dict) or not isinstance(snapshot.get('records'), list):
+        raise ValueError('invalid project memory snapshot')
+    rows = snapshot['records']
+    if not rows or any(not isinstance(row, dict) or not isinstance(row.get('memory_id'), str)
+                       or type(row.get('version')) is not int for row in rows):
+        raise ValueError('invalid project memory revisions')
+    revisions = {row['memory_id']: row['version'] for row in rows}
+    if len(revisions) != len(rows):
+        raise ValueError('duplicate project memory IDs')
+    current, _ = memory_context_snapshot(root, revisions)
+    if current != snapshot:
+        raise ValueError('selected project memory changed; prepare and approve a new context')
+
 
 def _json_or(path: Path, default: Any) -> Any:
     return read_json(path) if path.is_file() else default
@@ -83,10 +113,15 @@ class AgentContextService:
         self, task: AgentTask, *, custom_payload: dict[str, Any] | None = None,
         custom_context_author_approved: bool = False,
         domain_pack_id: str | None = None,
+        memory_revisions: dict[str, int] | None = None,
     ) -> AgentContextManifest:
         guidance = domain_snapshot(domain_pack_id) if domain_pack_id is not None else None
         if custom_payload is not None and DOMAIN_KEY in custom_payload:
             raise ValueError('reserved domain guidance key; select a registered domain pack instead')
+        if custom_payload is not None and MEMORY_CONTEXT_KEY in custom_payload:
+            raise ValueError('reserved project memory key; select local memory revisions instead')
+        memory, memory_redactions = (memory_context_snapshot(self.root, memory_revisions)
+                                     if memory_revisions else (None, []))
         policy = ContextPolicy(task.context_policy)
         if policy is ContextPolicy.CUSTOM_AUTHOR_APPROVED_CONTEXT and (
             not custom_context_author_approved or custom_payload is None
@@ -249,6 +284,9 @@ class AgentContextService:
             raise ValueError('context payload must be a JSON object')
         if guidance is not None:
             redacted[DOMAIN_KEY] = guidance
+        if memory is not None:
+            redacted[MEMORY_CONTEXT_KEY] = memory
+            redactions = list(dict.fromkeys([*redactions, *memory_redactions]))
         serialized = json.dumps(
             redacted, ensure_ascii=False, sort_keys=True, separators=(',', ':'),
         )
@@ -276,6 +314,7 @@ class AgentContextService:
             'API credentials and authentication tokens',
             'Original experimental datasets',
             'Unapproved confidential attachments',
+            'Unselected project memory and all other project memory stores',
         ]
         return AgentContextManifest(
             context_id=f'CTX-{uuid4().hex[:12].upper()}',
