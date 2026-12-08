@@ -65,3 +65,7 @@ Update implementation status only from actual code/test evidence. Do not conflat
 ### Project memory retrieval increment
 
 `services/project_memory_service.py::selected_records` resolves explicit bounded revisions; `services/agent_context_service.py` creates and revalidates redacted note snapshots. Existing approval and provider worker enforce freshness. Notes remain non-evidence; no vector index or cross-project retrieval. CI pending.
+
+### Reusable workflow-state policy
+
+`src/ejris/core/workflows.py` defines immutable WorkflowDefinition with validated graph, terminal reachability and exact blocked recovery. `src/scholarly_revision/manuscript_workflow.py` composes the existing manuscript graph; ProjectStateService delegates structural guards and UI navigation shares state ordering. An independent synthetic checklist validates reuse without executing arbitrary tasks. Existing scientific and release authorization is unchanged. Full dependency scheduler and durable transaction recovery remain open. CI pending.

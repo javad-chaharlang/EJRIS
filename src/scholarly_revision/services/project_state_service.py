@@ -12,6 +12,7 @@ from typing import Any
 from scholarly_revision.models.project_state import (
     ProjectAuditEvent, ProjectState, ProjectStateRecord,
 )
+from scholarly_revision.manuscript_workflow import MANUSCRIPT_WORKFLOW
 
 
 NEXT_ACTION = {
@@ -34,49 +35,13 @@ NEXT_ACTION = {
     ProjectState.BLOCKED: 'Resolve the listed blockers before resuming the prior state.',
 }
 
+# Compatibility inventory only. The immutable workflow definition is authoritative.
 TRANSITIONS: dict[ProjectState, set[ProjectState]] = {
-    ProjectState.NEW: {ProjectState.INTAKE_PENDING},
-    ProjectState.INTAKE_PENDING: {
-        ProjectState.INTAKE_REVIEW, ProjectState.GAP_ANALYSIS_PENDING,
-        ProjectState.BLOCKED,
-    },
-    ProjectState.INTAKE_REVIEW: {
-        ProjectState.GAP_ANALYSIS_PENDING, ProjectState.BLOCKED,
-    },
-    ProjectState.GAP_ANALYSIS_PENDING: {
-        ProjectState.PLAN_APPROVAL, ProjectState.BLOCKED,
-    },
-    ProjectState.PLAN_APPROVAL: {
-        ProjectState.REVISION_DRAFTING, ProjectState.BLOCKED,
-    },
-    ProjectState.REVISION_DRAFTING: {
-        ProjectState.TEXT_APPROVAL, ProjectState.BLOCKED,
-    },
-    ProjectState.TEXT_APPROVAL: {
-        ProjectState.REVISION_APPLICATION, ProjectState.REVISION_DRAFTING,
-        ProjectState.BLOCKED,
-    },
-    ProjectState.REVISION_APPLICATION: {
-        ProjectState.SCIENTIFIC_QA, ProjectState.BLOCKED,
-    },
-    ProjectState.SCIENTIFIC_QA: {
-        ProjectState.RESPONSE_PREPARATION, ProjectState.BLOCKED,
-    },
-    ProjectState.RESPONSE_PREPARATION: {
-        ProjectState.VISUAL_QA, ProjectState.BLOCKED,
-    },
-    ProjectState.VISUAL_QA: {
-        ProjectState.READY_FOR_RELEASE, ProjectState.BLOCKED,
-    },
-    ProjectState.READY_FOR_RELEASE: {
-        ProjectState.RELEASED, ProjectState.VISUAL_QA,
-        ProjectState.SCIENTIFIC_QA, ProjectState.BLOCKED,
-    },
-    ProjectState.RELEASED: set(),
-    ProjectState.BLOCKED: set(ProjectState) - {
-        ProjectState.NEW, ProjectState.BLOCKED, ProjectState.RELEASED,
-    },
+    state: ({ProjectState(target) for target in MANUSCRIPT_WORKFLOW.allowed_targets(state.value)}
+            | ({ProjectState.BLOCKED} if state.value in MANUSCRIPT_WORKFLOW.blockable_states else set()))
+    for state in ProjectState if state is not ProjectState.BLOCKED
 }
+TRANSITIONS[ProjectState.BLOCKED] = {ProjectState(state) for state in MANUSCRIPT_WORKFLOW.blockable_states}
 
 _PROHIBITED_DETAIL_KEYS = (
     'exact_comment', 'original_comment', 'reviewer_comment',
@@ -159,12 +124,17 @@ class ProjectStateService:
     ) -> ProjectStateRecord:
         current = self.load()
         destination = ProjectState(target)
-        if destination not in TRANSITIONS[current.state]:
-            raise ValueError(
-                f'invalid project transition: {current.state.value} -> {destination.value}'
-            )
         if current.state is ProjectState.BLOCKED and destination is not current.blocked_from:
             raise ValueError('a blocked project may resume only its recorded prior state')
+        try:
+            MANUSCRIPT_WORKFLOW.require_transition(
+                current.state.value, destination.value,
+                blocked_from=current.blocked_from.value if current.blocked_from else None,
+            )
+        except ValueError as exc:
+            raise ValueError(
+                f'invalid project transition: {current.state.value} -> {destination.value}'
+            ) from exc
         now = datetime.now(UTC)
         updated = ProjectStateRecord.model_validate({
             **current.model_dump(),
@@ -188,8 +158,10 @@ class ProjectStateService:
         details: dict[str, Any] | None = None,
     ) -> ProjectStateRecord:
         current = self.load()
-        if current.state in {ProjectState.BLOCKED, ProjectState.RELEASED}:
-            raise ValueError(f'cannot block a project in {current.state.value}')
+        try:
+            MANUSCRIPT_WORKFLOW.require_block(current.state.value)
+        except ValueError as exc:
+            raise ValueError(f'cannot block a project in {current.state.value}') from exc
         now = datetime.now(UTC)
         updated = ProjectStateRecord.model_validate({
             **current.model_dump(),

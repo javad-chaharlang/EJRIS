@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from scholarly_revision.models.project_state import ProjectState
+from scholarly_revision.manuscript_workflow import STATE_ORDER
 from scholarly_revision.ui.icons import ICONS
 
 
@@ -47,15 +48,6 @@ NAVIGATION_ORDER = tuple(
     spec.title for spec in PAGE_SPECS if spec.key not in {'agent_tasks', 'knowledge_memory'}
 )
 NAVIGATION_GROUPS = tuple(dict.fromkeys(spec.group for spec in PAGE_SPECS))
-
-STATE_ORDER = (
-    ProjectState.NEW, ProjectState.INTAKE_PENDING, ProjectState.INTAKE_REVIEW,
-    ProjectState.GAP_ANALYSIS_PENDING, ProjectState.PLAN_APPROVAL,
-    ProjectState.REVISION_DRAFTING, ProjectState.TEXT_APPROVAL,
-    ProjectState.REVISION_APPLICATION, ProjectState.SCIENTIFIC_QA,
-    ProjectState.RESPONSE_PREPARATION, ProjectState.VISUAL_QA,
-    ProjectState.READY_FOR_RELEASE, ProjectState.RELEASED,
-)
 
 PAGE_MIN_STATE = {
     'input_files': ProjectState.INTAKE_PENDING,

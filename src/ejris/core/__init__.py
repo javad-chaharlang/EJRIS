@@ -9,3 +9,7 @@ __all__ = ["CORE_API_VERSION", "SkillGovernance", "SkillManifest", "SkillPermiss
 from ejris.core.domains import DomainCheck, DomainPack, DomainRegistry
 
 __all__ += ['DomainCheck', 'DomainPack', 'DomainRegistry']
+
+from ejris.core.workflows import WorkflowDefinition
+
+__all__ += ['WorkflowDefinition']
