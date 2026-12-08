@@ -79,12 +79,11 @@ class AgentWorkerService:
         task = self.registry.load_task(task_id)
         if task.status is not AgentTaskStatus.QUEUED:
             raise ValueError('only a queued task can start a worker')
-        script = Path(__file__).resolve().parents[3] / 'scripts' / 'agent_worker.py'
         flags = subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0
         process = subprocess.Popen(
-            [sys.executable, str(script), '--project-root', str(self.root),
-             '--task-id', task_id],
-            cwd=str(Path(__file__).resolve().parents[3]), stdin=subprocess.DEVNULL,
+            [sys.executable, '-P', '-m', 'scholarly_revision.agent_worker',
+             '--project-root', str(self.root), '--task-id', task_id],
+            cwd=str(self.root), stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             shell=False, creationflags=flags, close_fds=True,
         )

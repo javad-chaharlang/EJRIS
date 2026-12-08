@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 from dataclasses import dataclass
-from pathlib import Path
+from importlib.resources import files
 from typing import Any
 
 from scholarly_revision.models.agent_context import AgentContextManifest
@@ -21,8 +21,7 @@ from scholarly_revision.models.scientific_audit import AuditIssue
 
 
 PROMPT_VERSION = '1.0.0'
-REPOSITORY_ROOT = Path(__file__).resolve().parents[3]
-TEMPLATE_ROOT = REPOSITORY_ROOT / 'templates' / 'agent_prompts'
+TEMPLATE_ROOT = files('scholarly_revision').joinpath('agent_prompts')
 
 _TEMPLATE_NAMES = {
     item: f'{item.value.lower()}-v{PROMPT_VERSION}.txt' for item in AgentTaskType
