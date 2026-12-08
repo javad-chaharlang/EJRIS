@@ -174,5 +174,8 @@ still shows Ready for Release. The Studio checks the existing package against
 the original author approval and audit report before reconciling project
 status. It does not rebuild the package, rewrite approval, or duplicate an
 already-recorded audit event. Mismatched, changed or older ambiguous
-packages require manual follow-up. This does not repair a separate crash
-between the final state write and the registry or audit-timeline write.
+packages require manual follow-up. If Released state was written before the
+audit or registry, use **Recover release status** with the same exact details.
+The Studio can re-record the already-persisted transition only from its
+immediately preceding, exact approval event, then synchronize the registry.
+A damaged timeline or missing approval event is not reconstructed.

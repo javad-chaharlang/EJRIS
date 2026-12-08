@@ -421,3 +421,61 @@ def test_browser_final_release_requires_acknowledgement_and_recovers_zip_after_r
             expect(page.get_by_test_id('stException')).to_have_count(0)
         finally:
             browser.close()
+
+
+def test_browser_recovers_interrupted_final_release_audit(tmp_path, monkeypatch):
+    from scholarly_revision.models.project_state import ProjectState
+    from scholarly_revision.services.project_state_service import ProjectStateService
+
+    sys.path.insert(0, str(ROOT / 'tests'))
+    try:
+        from test_finalization_workflow import _setup_local_release_retry
+    finally:
+        sys.path.pop(0)
+    root, states, service = _setup_local_release_retry(tmp_path)
+    expected = f'RELEASE {root.name}'
+    original_append = ProjectStateService._append
+
+    def stop_before_audit(self, event):
+        if event.event_type == 'STATE_TRANSITION' and event.to_state is ProjectState.RELEASED:
+            raise RuntimeError('synthetic interruption')
+        return original_append(self, event)
+
+    with monkeypatch.context() as injected:
+        injected.setattr(ProjectStateService, '_append', stop_before_audit)
+        with pytest.raises(RuntimeError, match='synthetic interruption'):
+            service.final_release(
+                root, release_name='release_v001', confirmation=expected,
+                decision_maker='anonymous-author', actor='anonymous-author',
+            )
+    approval_path = root / 'audit' / 'final_release_approval.json'
+    approval_digest = sha256(approval_path.read_bytes()).hexdigest()
+
+    with running_studio(tmp_path / 'audit-recovery') as url, sync_playwright() as pw:
+        browser = pw.chromium.launch(headless=True)
+        try:
+            page = browser.new_page(viewport={'width': 1280, 'height': 960})
+            page.goto(url)
+            sidebar = page.get_by_test_id('stSidebar')
+            field = sidebar.get_by_role('textbox', name='Workspace root')
+            field.fill(str(root.parent), timeout=30000)
+            field.press('Tab')
+            actor = sidebar.get_by_role('textbox', name='Decision maker')
+            actor.fill('anonymous-author')
+            actor.press('Tab')
+            page.get_by_role('button', name='Release', exact=True).click(timeout=15000)
+            page.get_by_text('Final Release', exact=True).click(timeout=10000)
+            recover = page.get_by_role('button', name='Recover release status', exact=True)
+            expect(recover).to_be_enabled()
+            page.get_by_role('textbox', name='Final approver').fill('anonymous-author')
+            page.get_by_role('textbox', name=f'Type exactly: {expected}').fill(expected)
+            check = page.get_by_role('checkbox', name='I approve this exact evaluated artifact set for final release.')
+            check.press('Space')
+            recover.click()
+            expect(page.get_by_role('button', name='Build immutable release')).to_be_disabled()
+            assert service.registry.get(root.name).state is ProjectState.RELEASED
+            assert states.timeline()[-1].timestamp == states.load().updated_at
+            assert sha256(approval_path.read_bytes()).hexdigest() == approval_digest
+            expect(page.get_by_test_id('stException')).to_have_count(0)
+        finally:
+            browser.close()

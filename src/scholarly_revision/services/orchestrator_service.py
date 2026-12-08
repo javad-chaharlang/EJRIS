@@ -319,7 +319,22 @@ class OrchestratorService:
             actions['record_visual_qa'] &= (
                 record.blocked_from is ProjectState.VISUAL_QA
             )
+        actions['recover_release_status'] = (
+            state is ProjectState.RELEASED and self._release_status_needs_recovery(root)
+        )
         return actions
+
+    def _release_status_needs_recovery(self, root: Path) -> bool:
+        states = ProjectStateService(root)
+        state = states.load()
+        if state.state is not ProjectState.RELEASED:
+            return False
+        try:
+            timeline = states.timeline()
+            registered = self.registry.get(state.project_id)
+        except (OSError, ValueError, KeyError):
+            return False  # Do not offer a routine retry for ambiguous records.
+        return registered.state is not state.state or not timeline or timeline[-1].sequence != state.sequence
 
     def complete_intake_review(self, project_root: str | Path, *, actor: str) -> ProjectStateRecord:
         _, states = self._require(project_root, 'complete_intake_review')
@@ -801,7 +816,11 @@ class OrchestratorService:
         self, project_root: str | Path, *, release_name: str,
         decision_maker: str, confirmation: str, actor: str,
     ) -> Any:
-        root, states = self._require(project_root, 'final_release')
+        root, states = self._services(project_root)
+        state = states.load()
+        recovering_status = self._release_status_needs_recovery(root)
+        if state.state is not ProjectState.READY_FOR_RELEASE and not recovering_status:
+            self._require(project_root, 'final_release')  # preserves the ordinary state gate
         actor = actor.strip()
         decision_maker = decision_maker.strip()
         if not actor or not decision_maker or len(decision_maker) > 500:
@@ -820,10 +839,22 @@ class OrchestratorService:
                 root, package_path, actor=actor, decision_maker=decision_maker,
                 confirmation=expected,
             )
+            if recovering_status:
+                self._sync(states.recover_release_transition(
+                    actor=actor,
+                    approval_details={
+                        'decision_maker': decision_maker, 'release_name': release_name,
+                        'artifact_count': len(package.manifest.artifacts),
+                        'approval_timestamp': timestamp,
+                    },
+                ))
+                return package
             return self._finish_local_release(
                 states, package, actor=actor, decision_maker=decision_maker,
                 approval_timestamp=timestamp,
             )
+        if recovering_status:
+            raise ValueError('status recovery requires the original published release package')
         approval_path = root / 'audit' / 'final_release_approval.json'
         if approval_path.is_file():
             previous = read_json(approval_path)

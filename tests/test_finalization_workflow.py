@@ -147,3 +147,74 @@ def test_release_retry_refuses_changed_package_without_recording_approval(tmp_pa
         service.final_release(root, **request)
     assert states.load().state is ProjectState.READY_FOR_RELEASE
     assert not any(event.event_type == 'FINAL_APPROVAL_RECORDED' for event in states.timeline())
+
+
+
+@pytest.mark.parametrize('boundary', ['audit', 'registry'])
+def test_explicit_retry_recovers_persisted_released_state(tmp_path, monkeypatch, boundary):
+    from scholarly_revision.models.project_state import ProjectState
+    from scholarly_revision.services.project_state_service import ProjectStateService
+
+    root, states, service = _setup_local_release_retry(tmp_path)
+    request = dict(release_name='release_v001', decision_maker='anonymous-author',
+                   confirmation=f'RELEASE {root.name}', actor='anonymous-author')
+    original_append = ProjectStateService._append
+
+    def stop_at_release_transition(self, event):
+        if event.event_type == 'STATE_TRANSITION' and event.to_state is ProjectState.RELEASED:
+            raise RuntimeError('interrupted audit write')
+        return original_append(self, event)
+
+    def stop_at_registry(record):
+        raise RuntimeError('interrupted registry write')
+
+    with monkeypatch.context() as simulated:
+        if boundary == 'audit':
+            simulated.setattr(ProjectStateService, '_append', stop_at_release_transition)
+        else:
+            simulated.setattr(service, '_sync', stop_at_registry)
+        with pytest.raises(RuntimeError, match='interrupted'):
+            service.final_release(root, **request)
+    assert states.load().state is ProjectState.RELEASED
+    assert service.registry.get(root.name).state is ProjectState.READY_FOR_RELEASE
+    assert service.available_actions(root)['recover_release_status']
+    approval = root / 'audit' / 'final_release_approval.json'
+    unchanged = approval.read_bytes(), states.state_path.read_bytes()
+    with pytest.raises(ValueError, match='exact saved approval'):
+        service.final_release(root, **{**request, 'decision_maker': 'wrong-approver'})
+    service.final_release(root, **request)
+    assert not service.available_actions(root)['recover_release_status']
+    assert service.registry.get(root.name).state is ProjectState.RELEASED
+    assert (approval.read_bytes(), states.state_path.read_bytes()) == unchanged
+    timeline = states.timeline()
+    assert [event.sequence for event in timeline] == list(range(states.load().sequence + 1))
+    assert [event.event_type for event in timeline].count('FINAL_APPROVAL_RECORDED') == 1
+    assert timeline[-1].to_state is ProjectState.RELEASED
+    assert timeline[-1].timestamp == states.load().updated_at
+
+
+def test_recovery_leaves_audit_gap_without_prior_approval_event(tmp_path, monkeypatch):
+    from scholarly_revision.models.project_state import ProjectState
+    from scholarly_revision.services.project_state_service import ProjectStateService
+
+    root, states, service = _setup_local_release_retry(tmp_path)
+    request = dict(release_name='release_v001', decision_maker='anonymous-author',
+                   confirmation=f'RELEASE {root.name}', actor='anonymous-author')
+    original_append = ProjectStateService._append
+
+    def stop_and_omit_approval(self, event):
+        if event.event_type == 'FINAL_APPROVAL_RECORDED':
+            return
+        if event.to_state is ProjectState.RELEASED:
+            raise RuntimeError('interrupted')
+        return original_append(self, event)
+
+    with monkeypatch.context() as simulated:
+        simulated.setattr(ProjectStateService, '_append', stop_and_omit_approval)
+        with pytest.raises(RuntimeError, match='interrupted'):
+            service.final_release(root, **request)
+    unchanged = states.timeline_path.read_bytes()
+    with pytest.raises(ValueError, match='exact approval event'):
+        service.final_release(root, **request)
+    assert states.timeline_path.read_bytes() == unchanged
+    assert service.registry.get(root.name).state is ProjectState.READY_FOR_RELEASE

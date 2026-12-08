@@ -26,6 +26,9 @@ def render(orchestrator, project_root, actor) -> None:
     if blockers: banner('blocker', '\n'.join(blockers))
     if warnings: banner('warning', '\n'.join(warnings))
     allowed = orchestrator.available_actions(root); project_id = root.name
+    recovering = allowed.get('recover_release_status', False)
+    if recovering:
+        st.info(t('release_status_recovery_hint', st.session_state))
     expected = f'RELEASE {project_id}'
     with st.form(f'release_v9_{project_id}', border=True):
         release_name = st.text_input('Immutable release name', value='release_v001')
@@ -35,7 +38,8 @@ def render(orchestrator, project_root, actor) -> None:
         # Streamlit form updates arrive only on submit. Gate project state
         # here, then validate the actual submitted values before any mutation.
         submitted = st.form_submit_button(
-            'Build immutable release', type='primary', disabled=not allowed['final_release'],
+            t('release_status_recovery_button', st.session_state) if recovering else 'Build immutable release',
+            type='primary', disabled=not (allowed['final_release'] or recovering),
         )
     if submitted and not acknowledged:
         st.error(t('release_ack_required', st.session_state))

@@ -200,6 +200,42 @@ class ProjectStateService:
         self._append(event)
         return event
 
+    def recover_release_transition(
+        self, *, actor: str, approval_details: dict[str, Any],
+    ) -> ProjectStateRecord:
+        '''Restore only the auditable transition already committed to project state.'''
+        state = self.load()
+        if state.state is not ProjectState.RELEASED or state.previous_state is not ProjectState.READY_FOR_RELEASE:
+            raise ValueError('release transition recovery requires an exact persisted released state')
+        timeline = self.timeline()
+        if not timeline or any(
+            event.sequence != index or event.project_id != state.project_id
+            for index, event in enumerate(timeline)
+        ):
+            raise ValueError('release timeline is not continuous; manual review required')
+        expected = ProjectAuditEvent(
+            sequence=state.sequence, timestamp=state.updated_at, project_id=state.project_id,
+            event_type='STATE_TRANSITION', actor=actor, from_state=ProjectState.READY_FOR_RELEASE,
+            to_state=ProjectState.RELEASED, action='build_release_package',
+            details=_safe_details({'release_name': approval_details['release_name']}),
+        )
+        already_recorded = timeline[-1] == expected
+        prior = timeline[-2] if already_recorded and len(timeline) > 1 else timeline[-1]
+        if (
+            prior.sequence != state.sequence - 1
+            or prior.event_type != 'FINAL_APPROVAL_RECORDED'
+            or prior.action != 'final_release'
+            or prior.actor != actor
+            or prior.from_state is not ProjectState.READY_FOR_RELEASE
+            or prior.to_state is not ProjectState.READY_FOR_RELEASE
+            or prior.details != _safe_details(approval_details)
+            or prior.timestamp > state.updated_at
+        ):
+            raise ValueError('release transition lacks its exact approval event; manual review required')
+        if not already_recorded:
+            self._append(expected)
+        return state
+
     def timeline(self) -> list[ProjectAuditEvent]:
         if not self.timeline_path.is_file():
             return []
