@@ -134,12 +134,13 @@ class ProjectStateService:
             next_required_action=NEXT_ACTION[ProjectState.NEW],
             sequence=0, updated_at=now,
         )
-        self._atomic_write(record)
-        self._append(ProjectAuditEvent(
+        event = ProjectAuditEvent(
             sequence=0, timestamp=now, project_id=project_id,
             event_type='PROJECT_STATE_INITIALIZED', actor=actor,
             to_state=ProjectState.NEW, action='initialize',
-        ))
+        )
+        self._atomic_write(record)
+        self._append(event)
         return record
 
     def load(self) -> ProjectStateRecord:
@@ -165,19 +166,21 @@ class ProjectStateService:
         if current.state is ProjectState.BLOCKED and destination is not current.blocked_from:
             raise ValueError('a blocked project may resume only its recorded prior state')
         now = datetime.now(UTC)
-        updated = current.model_copy(update={
+        updated = ProjectStateRecord.model_validate({
+            **current.model_dump(),
             'state': destination, 'previous_state': current.state,
             'blocked_from': None, 'blockers': [],
             'next_required_action': NEXT_ACTION[destination],
             'sequence': current.sequence + 1, 'updated_at': now,
         })
-        self._atomic_write(updated)
-        self._append(ProjectAuditEvent(
+        event = ProjectAuditEvent(
             sequence=updated.sequence, timestamp=now,
             project_id=current.project_id, event_type='STATE_TRANSITION',
             actor=actor, from_state=current.state, to_state=destination,
             action=action, details=_safe_details(details),
-        ))
+        )
+        self._atomic_write(updated)
+        self._append(event)
         return updated
 
     def block(
@@ -188,19 +191,21 @@ class ProjectStateService:
         if current.state in {ProjectState.BLOCKED, ProjectState.RELEASED}:
             raise ValueError(f'cannot block a project in {current.state.value}')
         now = datetime.now(UTC)
-        updated = current.model_copy(update={
+        updated = ProjectStateRecord.model_validate({
+            **current.model_dump(),
             'state': ProjectState.BLOCKED, 'previous_state': current.state,
             'blocked_from': current.state, 'blockers': blockers,
             'next_required_action': NEXT_ACTION[ProjectState.BLOCKED],
             'sequence': current.sequence + 1, 'updated_at': now,
         })
-        self._atomic_write(updated)
-        self._append(ProjectAuditEvent(
+        event = ProjectAuditEvent(
             sequence=updated.sequence, timestamp=now,
             project_id=current.project_id, event_type='PROJECT_BLOCKED',
             actor=actor, from_state=current.state, to_state=ProjectState.BLOCKED,
             action=action, details=_safe_details(details),
-        ))
+        )
+        self._atomic_write(updated)
+        self._append(event)
         return updated
 
     def record_event(
@@ -209,16 +214,17 @@ class ProjectStateService:
     ) -> ProjectAuditEvent:
         current = self.load()
         now = datetime.now(UTC)
-        updated = current.model_copy(update={
+        updated = ProjectStateRecord.model_validate({
+            **current.model_dump(),
             'sequence': current.sequence + 1, 'updated_at': now,
         })
-        self._atomic_write(updated)
         event = ProjectAuditEvent(
             sequence=updated.sequence, timestamp=now,
             project_id=current.project_id, event_type=event_type,
             actor=actor, from_state=current.state, to_state=current.state,
             action=action, details=_safe_details(details),
         )
+        self._atomic_write(updated)
         self._append(event)
         return event
 
