@@ -54,3 +54,7 @@ Use a shared backend current-project QA snapshot rather than file existence or a
 ## Eighth increment — Response Letter Center
 
 Separate historical responses from a current passing verification; use real counts, two-column exact comment and author-response previews, expandable traceability and scoped read-only widgets. Canonical support records and source bytes are checked by backend. Legacy registries need migration. No change to external transmission approvals. CI and visual acceptance pending.
+
+## Agent Monitor increment
+
+Show project-specific recorded, active, human-review and imported task counts. Scope creation and selection widgets to the project; display task purpose, retry instruction and exact context fingerprint. Review checkbox is scoped to the current context snapshot. No provider execution is initiated by passive review. Backend rejects changed queued artifacts. Visual and localization acceptance pending.

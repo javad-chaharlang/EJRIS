@@ -1,6 +1,7 @@
 '''Atomic file-based task/run registry inside each confidential project.'''
 from __future__ import annotations
 import json
+import hashlib
 import os
 import tempfile
 import time
@@ -124,11 +125,17 @@ class AgentRunRegistry:
         _atomic_json(path, manifest.model_dump(mode='json'))
         return path
 
-    def load_context(self, task_id: str) -> AgentContextManifest:
+    def load_context_snapshot(self, task_id: str) -> tuple[AgentContextManifest, str]:
         path = self.tasks_dir / f'{task_id}.context.json'
         if not path.is_file():
             raise FileNotFoundError(f'agent context not found: {task_id}')
-        return AgentContextManifest.model_validate_json(path.read_text(encoding='utf-8'))
+        if path.is_symlink() or not path.resolve().is_relative_to(self.root):
+            raise ValueError('agent context is outside the project or a symbolic link')
+        data = path.read_bytes()
+        return AgentContextManifest.model_validate_json(data), hashlib.sha256(data).hexdigest()
+
+    def load_context(self, task_id: str) -> AgentContextManifest:
+        return self.load_context_snapshot(task_id)[0]
 
     def create_run(
         self, run: AgentRun, task: AgentTask, context: AgentContextManifest,

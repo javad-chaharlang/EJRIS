@@ -156,6 +156,7 @@ class AgentTaskService:
 
     def transmission_decision(
         self, task_id: str, decision: TransmissionDecision | str, *, actor: str,
+        expected_context_sha256: str | None = None,
     ) -> AgentTask:
         actor = actor.strip()
         if not actor:
@@ -166,7 +167,7 @@ class AgentTaskService:
             raise ValueError('transmission decision is available only after context review')
         now = datetime.now(UTC)
         if choice is TransmissionDecision.APPROVE_TRANSMISSION:
-            self.registry.load_context(task_id)
+            self._checked_context(task, expected_context_sha256=expected_context_sha256)
             updates = {
                 'status': AgentTaskStatus.CONTEXT_READY, 'updated_at': now,
                 'transmission_decision': choice, 'transmission_approved_by': actor,
@@ -191,15 +192,24 @@ class AgentTaskService:
         )
         return updated
 
+    def _checked_context(self, task: AgentTask, *, expected_context_sha256: str | None = None) -> AgentContextManifest:
+        context, digest = self.registry.load_context_snapshot(task.task_id)
+        if (context.task_id != task.task_id or context.project_id != task.project_id
+                or context.context_policy.value != task.context_policy):
+            raise ValueError('context identity or policy changed')
+        if not task.context_manifest_sha256 or digest != task.context_manifest_sha256:
+            raise ValueError('prepared context changed; prepare and review it again')
+        if expected_context_sha256 is not None and digest != expected_context_sha256:
+            raise ValueError('reviewed context changed; review it again')
+        return context
+
     def queue(self, task_id: str, *, actor: str) -> AgentRun:
         task = self.registry.load_task(task_id)
         if task.status is not AgentTaskStatus.CONTEXT_READY:
             raise PermissionError('Run with Codex requires explicit transmission approval')
         if task.transmission_decision is not TransmissionDecision.APPROVE_TRANSMISSION:
             raise PermissionError('APPROVE_TRANSMISSION was not recorded')
-        context = self.registry.load_context(task_id)
-        if not task.context_manifest_sha256:
-            raise ValueError('approved context manifest hash is missing')
+        context = self._checked_context(task)
         prompt = build_prompt_package(task, context)
         now = datetime.now(UTC)
         run = AgentRun(

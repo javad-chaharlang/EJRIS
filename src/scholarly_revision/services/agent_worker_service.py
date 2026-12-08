@@ -11,6 +11,8 @@ from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from scholarly_revision.models.agent_run import AgentRunStatus
+from scholarly_revision.models.agent_context import AgentContextManifest
+from scholarly_revision.tools.prompt_package_builder import build_prompt_package
 from scholarly_revision.models.agent_task import AgentTaskStatus
 from scholarly_revision.services.agent_output_validation_service import (
     AgentOutputValidationService,
@@ -99,17 +101,29 @@ class AgentWorkerService:
     def _execute(self, task_id: str, run_id: str) -> int:
         task = self.registry.load_task(task_id)
         run = self.registry.load_run(run_id)
-        context = self.registry.load_context(task_id)
         run_dir = self.registry.run_dir(run_id)
-        context_path = run_dir / 'context_manifest.json'
-        expected = task.context_manifest_sha256
-        task_context_path = self.registry.tasks_dir / f'{task_id}.context.json'
-        if not task_context_path.is_file():
-            self._fail(task_id, run_id, 'MISSING_CONTEXT', 'Approved context is missing.')
-            return 2
-        actual = hashlib.sha256(task_context_path.read_bytes()).hexdigest()
-        if expected != actual:
-            self._fail(task_id, run_id, 'SOURCE_HASH_MISMATCH', 'Approved context changed.')
+        try:
+            context, actual = self.registry.load_context_snapshot(task_id)
+            expected = task.context_manifest_sha256
+            if (not expected or actual != expected or run.context_manifest_sha256 != expected
+                    or context.task_id != task.task_id or context.project_id != task.project_id
+                    or run.task_id != task.task_id or run.project_id != task.project_id):
+                raise ValueError('approved context identity or hash changed')
+            for name in ('context_manifest.json', 'prompt.txt', 'output_schema.json'):
+                path = run_dir / name
+                if path.is_symlink() or not path.resolve().is_relative_to(self.root):
+                    raise ValueError('queued artifact is outside the project or a symbolic link')
+            saved_context = AgentContextManifest.model_validate_json((run_dir / 'context_manifest.json').read_bytes())
+            if saved_context != context:
+                raise ValueError('queued context differs from approved context')
+            package = build_prompt_package(task, context)
+            prompt = (run_dir / 'prompt.txt').read_text(encoding='utf-8')
+            if (run.prompt_sha256 != package.sha256 or prompt != package.text
+                    or hashlib.sha256(prompt.encode('utf-8')).hexdigest() != run.prompt_sha256
+                    or json.loads((run_dir / 'output_schema.json').read_text(encoding='utf-8')) != package.output_schema):
+                raise ValueError('queued prompt or output schema changed')
+        except (OSError, ValueError, RuntimeError) as exc:
+            self._fail(task_id, run_id, 'SOURCE_HASH_MISMATCH', str(exc))
             return 2
         for relative, digest in context.input_file_hashes.items():
             source = (self.root / relative).resolve()
@@ -155,7 +169,7 @@ class AgentWorkerService:
             caps.executable, timeout_seconds=self.settings.default_timeout_seconds,
             capabilities=caps,
         )
-        prompt = (run_dir / 'prompt.txt').read_text(encoding='utf-8')
+        # Use the exact prompt already checked before provider detection.
         last_message = run_dir / 'raw_last_message.txt'
         temporary_last_message: Path | None = None
         if caps.supports_output_last_message:

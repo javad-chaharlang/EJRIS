@@ -362,3 +362,46 @@ def test_agent_task_ui_exposes_gates_and_disables_run(project: Path) -> None:
         task.task_id in option
         for box in app.selectbox for option in box.options
     )
+
+
+@pytest.mark.parametrize('when', ['before_approval', 'after_approval'])
+def test_changed_context_blocks_transmission_or_queue(project, when):
+    service, task, context, _ = _prepared_gap(project)
+    if when == 'after_approval':
+        service.transmission_decision(task.task_id, TransmissionDecision.APPROVE_TRANSMISSION,
+                                      actor='Synthetic Author')
+    changed = context.model_copy(update={'exclusions': [*context.exclusions, 'Synthetic change']})
+    service.registry.save_context(changed)
+    with pytest.raises(ValueError, match='context changed'):
+        if when == 'before_approval':
+            service.transmission_decision(task.task_id, TransmissionDecision.APPROVE_TRANSMISSION,
+                                          actor='Synthetic Author')
+        else:
+            service.queue(task.task_id, actor='Synthetic Author')
+    assert service.registry.runs() == []
+
+
+def test_stale_review_fingerprint_blocks_approval(project):
+    service, task, _, _ = _prepared_gap(project)
+    _, fingerprint = service.registry.load_context_snapshot(task.task_id)
+    service.prepare_context(task.task_id)
+    with pytest.raises(ValueError, match='reviewed context changed'):
+        service.transmission_decision(task.task_id, TransmissionDecision.APPROVE_TRANSMISSION,
+                                      actor='Synthetic Author', expected_context_sha256=fingerprint)
+    assert service.registry.load_task(task.task_id).status is AgentTaskStatus.WAITING_FOR_TRANSMISSION_APPROVAL
+
+
+@pytest.mark.parametrize('name', ['prompt.txt', 'output_schema.json', 'context_manifest.json'])
+def test_tampered_queued_artifacts_never_reach_provider(project, monkeypatch, name):
+    from scholarly_revision.services import agent_worker_service as worker
+    service, task, _, _ = _prepared_gap(project)
+    service.transmission_decision(task.task_id, TransmissionDecision.APPROVE_TRANSMISSION,
+                                  actor='Synthetic Author')
+    run = service.queue(task.task_id, actor='Synthetic Author')
+    path = service.registry.run_dir(run.run_id) / name
+    path.write_text('anonymous changed artifact', encoding='utf-8')
+    def forbidden(*args, **kwargs):
+        pytest.fail('provider detection must not be reached for a changed queued artifact')
+    monkeypatch.setattr(worker, 'detect_codex_capabilities', forbidden)
+    assert worker.AgentWorkerService(project)._execute(task.task_id, run.run_id) == 2
+    assert service.registry.load_run(run.run_id).failure_code == 'SOURCE_HASH_MISMATCH'

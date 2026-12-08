@@ -1,6 +1,7 @@
 '''Persistent semantic task workspace with two explicit human gates.'''
 from __future__ import annotations
 import io
+from hashlib import sha256
 import json
 import zipfile
 from pathlib import Path
@@ -84,11 +85,12 @@ def _task_summary(task, run, context) -> dict:
 
 def render(orchestrator, project_root, actor) -> None:
     page_title(
-        'Agent Tasks',
+        'Agent Monitor',
         'Codex CLI tasks with minimized context, explicit transmission approval, '
         'strict validation, and separate author import approval.',
     )
     root = Path(project_root)
+    scope = sha256(str(root.resolve()).encode()).hexdigest()[:16]
     service = AgentTaskService(root)
     registry = service.registry
     settings = service.settings
@@ -108,28 +110,35 @@ def render(orchestrator, project_root, actor) -> None:
         'Do not approve transmission until its contents and exclusions are correct.',
         icon=':material/warning:',
     )
+    tasks = registry.tasks()
+    cols = st.columns(4)
+    cols[0].metric('Recorded tasks', len(tasks), border=True)
+    cols[1].metric('Active', sum(item.status in _ACTIVE for item in tasks), border=True)
+    cols[2].metric('Human review', sum(item.status in {AgentTaskStatus.WAITING_FOR_TRANSMISSION_APPROVAL, AgentTaskStatus.AUTHOR_REVIEW} for item in tasks), border=True)
+    cols[3].metric('Imported', sum(item.status is AgentTaskStatus.IMPORTED for item in tasks), border=True)
+    st.caption('Counts describe this project only. Import does not certify scientific validity.')
     comment_ids, action_ids, element_ids = _project_options(root)
-    with st.form('create_agent_task', border=True):
+    with st.form(f'create_agent_task_{scope}', border=True):
         task_type = st.selectbox(
             'Task type', [item.value for item in AgentTaskType],
-            key='agent_create_type',
+            key=f'agent_create_type_{scope}',
         )
         purpose = st.text_area(
             'Purpose', placeholder='State the bounded scholarly task.',
-            key='agent_create_purpose',
+            key=f'agent_create_purpose_{scope}',
         )
         selected_comments = st.multiselect(
-            'Related reviewer comments', comment_ids, key='agent_create_comments',
+            'Related reviewer comments', comment_ids, key=f'agent_create_comments_{scope}',
         )
         selected_actions = st.multiselect(
-            'Related revision actions', action_ids, key='agent_create_actions',
+            'Related revision actions', action_ids, key=f'agent_create_actions_{scope}',
         )
         selected_elements = st.multiselect(
-            'Source paragraph or element IDs', element_ids, key='agent_create_elements',
+            'Source paragraph or element IDs', element_ids, key=f'agent_create_elements_{scope}',
         )
         policy = st.selectbox(
             'Context policy', [item.value for item in ContextPolicy],
-            key='agent_create_policy',
+            key=f'agent_create_policy_{scope}',
         )
         created = st.form_submit_button(
             'Create task', icon=':material/add_task:',
@@ -157,7 +166,7 @@ def render(orchestrator, project_root, actor) -> None:
             'related_comments': item.related_comment_ids, 'status': item.status.value,
             'updated_at': item.updated_at,
         } for item in tasks],
-        key='agent_task_registry',
+        key=f'agent_task_registry_{scope}',
     )
     task_labels = {
         f'{item.task_id} | {item.task_type.value} | {item.status.value}': item.task_id
@@ -165,7 +174,7 @@ def render(orchestrator, project_root, actor) -> None:
     }
     selected_label = st.selectbox(
         'Selected task', list(task_labels),
-        key='agent_selected_task', persist_state='session',
+        key=f'agent_selected_task_{scope}', persist_state='session',
     )
     selected_id = task_labels[selected_label]
 
@@ -178,10 +187,13 @@ def render(orchestrator, project_root, actor) -> None:
         )
         task = local_registry.load_task(task_id)
         context = None
+        context_hash = None
         try:
-            context = local_registry.load_context(task_id)
+            context, context_hash = local_registry.load_context_snapshot(task_id)
         except FileNotFoundError:
             pass
+        except (OSError, ValueError) as exc:
+            st.error(redact_exception(exc))
         run = (
             local_registry.load_run(task.active_run_id)
             if task.active_run_id else None
@@ -233,6 +245,12 @@ def render(orchestrator, project_root, actor) -> None:
             st.session_state[f'show_context_{task_id}'] = True
         if context is not None and st.session_state.get(f'show_context_{task_id}', False):
             st.subheader('Review Context')
+            st.write('Task purpose: ' + task.purpose)
+            if task.retry_instruction:
+                st.write('Retry instruction: ' + task.retry_instruction)
+            st.caption('Context SHA-256: ' + str(context_hash))
+            if context_hash != task.context_manifest_sha256:
+                st.error('Prepared context changed. Prepare it again before approving.')
             st.caption(
                 f'Policy: {context.context_policy.value} · '
                 f'{context.total_character_count:,} characters · '
@@ -265,7 +283,7 @@ def render(orchestrator, project_root, actor) -> None:
             }, expanded=False)
             confirmed = st.checkbox(
                 'I reviewed the exact context and approve transmitting it to Codex.',
-                key=f'confirm_transmission_{task_id}',
+                key=f'confirm_transmission_{scope}_{task_id}_{context_hash}',
                 disabled=task.status is not AgentTaskStatus.WAITING_FOR_TRANSMISSION_APPROVAL,
             )
             revised_comments = st.multiselect(
@@ -297,13 +315,14 @@ def render(orchestrator, project_root, actor) -> None:
                     disabled=(
                         task.status is not AgentTaskStatus.WAITING_FOR_TRANSMISSION_APPROVAL
                         or not confirmed or not actor.strip()
+                        or context_hash != task.context_manifest_sha256
                     ),
                     key=f'approve_transmission_{task_id}',
                 ):
                     try:
                         local_service.transmission_decision(
                             task_id, TransmissionDecision.APPROVE_TRANSMISSION,
-                            actor=actor,
+                            actor=actor, expected_context_sha256=context_hash,
                         )
                         st.rerun(scope='fragment')
                     except Exception as exc:
@@ -326,7 +345,8 @@ def render(orchestrator, project_root, actor) -> None:
                         st.error(redact_exception(exc))
         if st.button(
             'Run with Codex', icon=':material/play_arrow:', type='primary',
-            disabled=task.status is not AgentTaskStatus.CONTEXT_READY,
+            disabled=(task.status is not AgentTaskStatus.CONTEXT_READY or not context_hash
+                      or context_hash != task.context_manifest_sha256),
             key=f'run_codex_{task_id}',
         ):
             try:
