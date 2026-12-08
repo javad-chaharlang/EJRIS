@@ -5,3 +5,7 @@ from ejris.core.providers import ModelProvider, MockProvider, ProviderCapabiliti
 
 __all__ = ["CORE_API_VERSION", "SkillGovernance", "SkillManifest", "SkillPermissions", "SkillRegistry",
            "ModelProvider", "MockProvider", "ProviderCapabilities", "ProviderError", "ProviderResult"]
+
+from ejris.core.domains import DomainCheck, DomainPack, DomainRegistry
+
+__all__ += ['DomainCheck', 'DomainPack', 'DomainRegistry']

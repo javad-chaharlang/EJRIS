@@ -57,3 +57,7 @@ Update implementation status only from actual code/test evidence. Do not conflat
 ### Provider port increment
 
 `src/ejris/core/providers.py` defines generic execution and capability contracts plus deterministic MockProvider. `services/codex_provider.py` adapts the existing CLI bridge; `services/agent_worker_service.py` composes the adapter after existing context/source validation. Provider receipt is local run metadata, not scientific approval. In-process dependency injection is for tests; production background worker remains Codex-only. CI pending.
+
+### Domain guidance increment
+
+`src/ejris/core/domains.py` provides validated immutable domain manifests and compatible registry. `src/scholarly_revision/domain_registration.py` and packaged `domain_packs.json` provide explicit trusted composition and exact snapshot validation. Agent context preparation opt-in, reviewed hash and prompt generation retain existing transmission gates. No domain pack grants permissions or evidence authority. CI pending.

@@ -462,3 +462,56 @@ def test_injected_provider_never_falls_back_to_background_codex(project):
     with pytest.raises(ValueError, match='no background fallback'):
         AgentWorkerService(project, provider=MockProvider('{}')).start_background(task.task_id)
     assert service.registry.load_task(task.task_id).status is AgentTaskStatus.QUEUED
+
+
+@pytest.mark.parametrize('pack_id', ['general_science', 'ai_machine_learning', 'quantum_computing'])
+def test_domain_pack_is_opt_in_and_bound_to_reviewed_context(project, pack_id):
+    from scholarly_revision.domain_registration import DOMAIN_KEY, domain_snapshot
+    service, task, original, _ = _prepared_gap(project)
+    assert DOMAIN_KEY not in original.transmitted_payload
+    _, old_hash = service.registry.load_context_snapshot(task.task_id)
+    prepared = service.prepare_context(task.task_id, domain_pack_id=pack_id)
+    assert prepared.transmitted_payload[DOMAIN_KEY] == domain_snapshot(pack_id)
+    assert prepared.transmitted_payload[DOMAIN_KEY]['scientific_evidence'] is False
+    assert prepared.evidence_records_included == original.evidence_records_included
+    with pytest.raises(ValueError, match='reviewed context changed'):
+        service.transmission_decision(task.task_id, TransmissionDecision.APPROVE_TRANSMISSION,
+                                      actor='Synthetic Author', expected_context_sha256=old_hash)
+    _, fingerprint = service.registry.load_context_snapshot(task.task_id)
+    service.transmission_decision(task.task_id, TransmissionDecision.APPROVE_TRANSMISSION,
+                                  actor='Synthetic Author', expected_context_sha256=fingerprint)
+    run = service.queue(task.task_id, actor='Synthetic Author')
+    prompt = (service.registry.run_dir(run.run_id) / 'prompt.txt').read_text()
+    assert 'DOMAIN GUIDANCE:' in prompt
+    assert prepared.transmitted_payload[DOMAIN_KEY]['checks'][0]['guidance'] in prompt
+
+
+def test_unknown_domain_pack_does_not_replace_prepared_context(project):
+    service, task, original, _ = _prepared_gap(project)
+    with pytest.raises(ValueError, match='unregistered domain pack'):
+        service.prepare_context(task.task_id, domain_pack_id='unknown')
+    assert service.registry.load_context(task.task_id) == original
+
+
+def test_changed_domain_guidance_requires_new_approval(project, monkeypatch):
+    from scholarly_revision import domain_registration
+    service, task, _, _ = _prepared_gap(project)
+    service.prepare_context(task.task_id, domain_pack_id='quantum_computing')
+    original = domain_registration.domain_snapshot('quantum_computing')
+    changed = dict(original, version='2.0.0')
+    monkeypatch.setattr(domain_registration, 'domain_snapshot', lambda pack_id: changed)
+    with pytest.raises(ValueError, match='domain guidance changed'):
+        service.transmission_decision(task.task_id, TransmissionDecision.APPROVE_TRANSMISSION,
+                                      actor='Synthetic Author')
+    assert service.registry.load_task(task.task_id).status is AgentTaskStatus.WAITING_FOR_TRANSMISSION_APPROVAL
+
+
+def test_custom_payload_cannot_impersonate_domain_pack(project):
+    from scholarly_revision.domain_registration import DOMAIN_KEY
+    service = AgentTaskService(project)
+    task = service.create_task(task_type=AgentTaskType.GENERAL_RESEARCH_NOTE,
+                               purpose='Synthetic check', created_by='Synthetic Author',
+                               context_policy=ContextPolicy.CUSTOM_AUTHOR_APPROVED_CONTEXT)
+    with pytest.raises(ValueError, match='reserved domain guidance'):
+        service.prepare_context(task.task_id, custom_payload={DOMAIN_KEY: {}},
+                                custom_context_approved=True)

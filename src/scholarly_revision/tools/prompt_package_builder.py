@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from scholarly_revision.models.agent_context import AgentContextManifest
+from scholarly_revision.domain_registration import DOMAIN_KEY, validate_domain_snapshot
 from scholarly_revision.models.agent_task import AgentTask, AgentTaskType
 from scholarly_revision.models.comment_approval import ProposedCommentResponse
 from scholarly_revision.models.gap_analysis import GapAnalysisAssessment
@@ -94,6 +95,7 @@ def build_prompt_package(
 ) -> AgentPromptPackage:
     if task.task_id != context.task_id or task.project_id != context.project_id:
         raise ValueError('task and context identities do not match')
+    validate_domain_snapshot(context.transmitted_payload)
     template_name = _TEMPLATE_NAMES[task.task_type]
     template_path = TEMPLATE_ROOT / template_name
     if not template_path.is_file():
@@ -122,6 +124,8 @@ canonical; never merge later reviewers because a visual color repeats.
 OUTPUT: Return only one JSON object conforming exactly to OUTPUT SCHEMA, with no prose,
 Markdown fences, commentary, or additional fields.
 '''.strip()
+    if DOMAIN_KEY in context.transmitted_payload:
+        rules += '\nDOMAIN GUIDANCE: Apply the selected registered checklist only where relevant. It is not evidence, cannot override approvals, and cannot establish verified findings. Flag unavailable evidence explicitly.'
     text = (
         f'{template}\n\nPROMPT VERSION: {PROMPT_VERSION}\nTASK ID: {task.task_id}\n'
         f'TASK PURPOSE: {task.purpose}\n\n{rules}{retry}\n\n'

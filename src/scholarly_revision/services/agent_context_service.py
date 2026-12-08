@@ -11,6 +11,7 @@ from scholarly_revision.models.agent_context import (
     ContextReviewerComment,
 )
 from scholarly_revision.models.agent_task import AgentTask, AgentTaskType
+from scholarly_revision.domain_registration import DOMAIN_KEY, domain_snapshot
 from scholarly_revision.services.config_loader import load_project_manifest
 from scholarly_revision.services.gap_analysis_service import read_json
 from scholarly_revision.services.project_workspace import sha256_file
@@ -81,7 +82,11 @@ class AgentContextService:
     def prepare(
         self, task: AgentTask, *, custom_payload: dict[str, Any] | None = None,
         custom_context_author_approved: bool = False,
+        domain_pack_id: str | None = None,
     ) -> AgentContextManifest:
+        guidance = domain_snapshot(domain_pack_id) if domain_pack_id is not None else None
+        if custom_payload is not None and DOMAIN_KEY in custom_payload:
+            raise ValueError('reserved domain guidance key; select a registered domain pack instead')
         policy = ContextPolicy(task.context_policy)
         if policy is ContextPolicy.CUSTOM_AUTHOR_APPROVED_CONTEXT and (
             not custom_context_author_approved or custom_payload is None
@@ -242,6 +247,8 @@ class AgentContextService:
         redacted, redactions = redact_sensitive(payload)
         if not isinstance(redacted, dict):
             raise ValueError('context payload must be a JSON object')
+        if guidance is not None:
+            redacted[DOMAIN_KEY] = guidance
         serialized = json.dumps(
             redacted, ensure_ascii=False, sort_keys=True, separators=(',', ':'),
         )

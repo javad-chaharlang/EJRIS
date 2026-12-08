@@ -17,6 +17,7 @@ from scholarly_revision.services.agent_context_service import AgentContextServic
 from scholarly_revision.services.agent_run_registry import AgentRunRegistry
 from scholarly_revision.services.project_state_service import ProjectStateService
 from scholarly_revision.skill_registration import SKILL_ID, manuscript_skill_registry
+from scholarly_revision.domain_registration import validate_domain_snapshot
 from scholarly_revision.tools.prompt_package_builder import (
     PROMPT_VERSION, build_prompt_package, output_schema_for,
 )
@@ -128,6 +129,7 @@ class AgentTaskService:
     def prepare_context(
         self, task_id: str, *, custom_payload: dict[str, Any] | None = None,
         custom_context_approved: bool = False,
+        domain_pack_id: str | None = None,
     ) -> AgentContextManifest:
         task = self.registry.load_task(task_id)
         if task.status not in {
@@ -138,6 +140,7 @@ class AgentTaskService:
         context = self.contexts.prepare(
             task, custom_payload=custom_payload,
             custom_context_author_approved=custom_context_approved,
+            domain_pack_id=domain_pack_id,
         )
         path = self.registry.save_context(context)
         digest = hashlib.sha256(path.read_bytes()).hexdigest()
@@ -203,6 +206,7 @@ class AgentTaskService:
             raise ValueError('prepared context changed; prepare and review it again')
         if expected_context_sha256 is not None and digest != expected_context_sha256:
             raise ValueError('reviewed context changed; review it again')
+        validate_domain_snapshot(context.transmitted_payload)
         return context
 
     def queue(self, task_id: str, *, actor: str) -> AgentRun:

@@ -28,7 +28,7 @@ package-dir = {'' = 'src'}
 where = ['src']
 
 [tool.setuptools.package-data]
-scholarly_revision = ['skill_manifest.json']
+scholarly_revision = ['skill_manifest.json', 'domain_packs.json']
 
 [tool.pytest.ini_options]
 testpaths = ['tests']

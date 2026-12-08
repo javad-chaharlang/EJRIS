@@ -20,6 +20,7 @@ from scholarly_revision.services.real_project_checklist_service import (
 )
 from scholarly_revision.ui.components import page_title
 from scholarly_revision.skill_registration import SKILL_ID, manuscript_skill_registry
+from scholarly_revision.domain_registration import DOMAIN_KEY, manuscript_domain_registry
 from scholarly_revision.ui.i18n import is_rtl
 from scholarly_revision.ui.state import redact_exception
 from scholarly_revision.workflows.agent_assisted_workflow import AgentAssistedWorkflow
@@ -219,6 +220,21 @@ def render(orchestrator, project_root, actor) -> None:
                 'Recovery: inspect raw output and audit metadata, then cancel or use '
                 'Retry with Instruction. Interrupted runs never resume automatically.'
             )
+        packs = manuscript_domain_registry().packs(skill_id=SKILL_ID)
+        pack_ids = ['none', *[pack.id for pack in packs]]
+        previous_pack = (context.transmitted_payload.get(DOMAIN_KEY, {}).get('id')
+                         if context else None)
+        selected_pack = st.selectbox('بسته تخصصی' if fa else 'Domain guidance pack', pack_ids,
+                                     index=pack_ids.index(previous_pack) if previous_pack in pack_ids else 0,
+                                     key=f'domain_pack_{scope}_{task_id}',
+                                     disabled=task.status not in {AgentTaskStatus.CREATED, AgentTaskStatus.WAITING_FOR_TRANSMISSION_APPROVAL, AgentTaskStatus.CONTEXT_READY})
+        st.caption('انتخاب بسته فقط با آماده‌سازی مجدد زمینه اعمال می‌شود.' if fa else 'Selection applies only when preparing a new context; guidance is not evidence.')
+        if selected_pack != 'none':
+            with st.expander('راهنمای تخصصی' if fa else 'Domain checklist'):
+                pack = next(item for item in packs if item.id == selected_pack)
+                st.write(f'{pack.title} · v{pack.version}')
+                for check in pack.checks:
+                    st.write(check.guidance)
         with st.container(horizontal=True):
             if st.button(
                 'Prepare Context', icon=':material/package_2:',
@@ -230,7 +246,7 @@ def render(orchestrator, project_root, actor) -> None:
                 key=f'prepare_{task_id}',
             ):
                 try:
-                    local_service.prepare_context(task_id)
+                    local_service.prepare_context(task_id, domain_pack_id=None if selected_pack == 'none' else selected_pack)
                     st.rerun(scope='fragment')
                 except Exception as exc:
                     st.error(redact_exception(exc))
@@ -258,6 +274,9 @@ def render(orchestrator, project_root, actor) -> None:
             if task.retry_instruction:
                 st.write('Retry instruction: ' + task.retry_instruction)
             st.caption('Context SHA-256: ' + str(context_hash))
+            if DOMAIN_KEY in context.transmitted_payload:
+                applied_pack = context.transmitted_payload[DOMAIN_KEY]
+                st.write('Recorded domain guidance: ' + str(applied_pack.get('title')) + ' · v' + str(applied_pack.get('version')))
             if context_hash != task.context_manifest_sha256:
                 st.error('Prepared context changed. Prepare it again before approving.')
             st.caption(
