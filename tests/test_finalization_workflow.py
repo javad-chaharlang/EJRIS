@@ -218,3 +218,46 @@ def test_recovery_leaves_audit_gap_without_prior_approval_event(tmp_path, monkey
         service.final_release(root, **request)
     assert states.timeline_path.read_bytes() == unchanged
     assert service.registry.get(root.name).state is ProjectState.READY_FOR_RELEASE
+
+
+@pytest.mark.parametrize('actor', ['', '   '])
+def test_visual_qa_requires_named_audit_actor_before_any_write(tmp_path: Path, actor: str) -> None:
+    from scholarly_revision.models.project_state import ProjectState
+    from scholarly_revision.models.release import MANUAL_VISUAL_QA_ARTIFACTS
+    from scholarly_revision.services.orchestrator_service import OrchestratorService
+    from scholarly_revision.services.project_state_service import ProjectStateService
+
+    root = tmp_path / 'anonymous-visual'
+    outputs = root / 'outputs'
+    outputs.mkdir(parents=True)
+    state = ProjectStateService(root)
+    state.initialize(root.name, actor='Synthetic setup')
+    for target in (
+        ProjectState.INTAKE_PENDING, ProjectState.GAP_ANALYSIS_PENDING,
+        ProjectState.PLAN_APPROVAL, ProjectState.REVISION_DRAFTING,
+        ProjectState.TEXT_APPROVAL, ProjectState.REVISION_APPLICATION,
+        ProjectState.SCIENTIFIC_QA, ProjectState.RESPONSE_PREPARATION, ProjectState.VISUAL_QA,
+    ):
+        state.transition(target, action='synthetic-state-setup', actor='Synthetic setup')
+    decisions = []
+    for name in MANUAL_VISUAL_QA_ARTIFACTS:
+        path = outputs / name
+        path.write_text(f'Synthetic rejected artifact: {name}', encoding='utf-8')
+        decisions.append({
+            'artifact_name': name, 'artifact_sha256': sha256_file(path),
+            'opened_successfully': False, 'repair_warning_present': True,
+            'layout_acceptable': False, 'highlights_verified': False,
+            'tables_and_captions_acceptable': False,
+            'clean_highlight_text_equivalence_confirmed': False,
+            'reviewer_notes': 'Synthetic rejection only; no approval.',
+            'decision_maker': 'Synthetic reviewer',
+            'decision_timestamp': '2026-01-01T00:00:00+00:00', 'decision': 'REJECTED',
+        })
+    service = OrchestratorService(tmp_path)
+    timeline_before = state.timeline_path.read_bytes()
+    state_before = state.state_path.read_bytes()
+    with pytest.raises(ValueError, match='named actor'):
+        service.record_visual_qa(root, {'schema_version': 1, 'decisions': decisions}, actor=actor)
+    assert not (root / 'audit' / 'manual_visual_qa_decisions.json').exists()
+    assert state.timeline_path.read_bytes() == timeline_before
+    assert state.state_path.read_bytes() == state_before

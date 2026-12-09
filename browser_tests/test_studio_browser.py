@@ -542,6 +542,18 @@ def test_browser_visual_handoff_binds_review_to_downloaded_artifacts(tmp_path):
             checked = page.get_by_role('checkbox', name=re.compile('I personally inspected'))
             checked.press('Space')
             expect(checked).to_be_checked()
+            submit.click()
+            expect(page.get_by_text(
+                'Enter a decision maker in the sidebar before recording visual QA.'
+            )).to_be_visible()
+            assert not visual_record.exists()
+            audit_actor = sidebar.get_by_role('textbox', name='Decision maker')
+            audit_actor.fill('Synthetic UI fixture')
+            audit_actor.press('Tab')
+            expect(audit_actor).to_have_value('Synthetic UI fixture')
+            if not checked.is_checked():
+                checked.press('Space')
+            expect(checked).to_be_checked()
             revised = root / 'outputs' / 'Revision_Master.xlsx'
             revised.write_bytes(revised.read_bytes() + b' ')
             submit.click()

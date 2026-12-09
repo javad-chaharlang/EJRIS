@@ -121,9 +121,10 @@ and the read-only audit timeline.
     and exact SHA-256 values. Open and compare the highlighted and clean
     manuscripts first, then check the response letter, revision workbook,
     and scientific QA report. Record a decision for each artifact and
-    explicitly confirm inspection before submitting. If any displayed
-    artifact changes, the form starts a fresh unsigned review. No visual
-    approval is inferred.
+    explicitly confirm inspection before submitting. Set **Decision maker**
+    in the sidebar for the project audit and confirm the **Visual reviewer**
+    in the form. If any displayed artifact changes, the form starts a fresh
+    unsigned review. No visual approval is inferred.
 13. **Final Release** shows every mandatory check and requires the exact
     confirmation RELEASE <project-id> before creating an immutable package.
 14. **Agent Tasks** creates persistent semantic tasks, shows exact context,

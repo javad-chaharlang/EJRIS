@@ -718,6 +718,9 @@ class OrchestratorService:
         *, actor: str,
     ) -> Any:
         root, states = self._require(project_root, 'record_visual_qa')
+        actor = actor.strip()
+        if not actor:
+            raise ValueError('visual QA requires a named actor for the project audit')
         if states.load().state is ProjectState.BLOCKED:
             self._sync(states.transition(
                 ProjectState.VISUAL_QA,

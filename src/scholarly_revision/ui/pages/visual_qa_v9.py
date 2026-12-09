@@ -40,7 +40,7 @@ def render(orchestrator, project_root, actor) -> None:
         )
     decisions = []
     with st.form(f'visual_qa_v9_{version}', border=False):
-        maker = st.text_input('Decision maker', value=actor, key=f'visual_maker_{version}')
+        maker = st.text_input('Visual reviewer', value=actor, key=f'visual_maker_{version}')
         for name, (digest, _) in snapshots.items():
             key = f'{name}_{version}'
             with st.container(border=True):
@@ -70,6 +70,9 @@ def render(orchestrator, project_root, actor) -> None:
     if submitted:
         if not confirmed:
             st.error('Explicit inspection confirmation is required.')
+            return
+        if not actor.strip():
+            st.error('Enter a decision maker in the sidebar before recording visual QA.')
             return
         if not all(item['decision'] for item in decisions):
             st.error('Choose an explicit decision for every artifact.')
