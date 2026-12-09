@@ -56,6 +56,7 @@ jobs:
           cp scripts/smoke_installed_wheel.py "$smoke_dir/"
           cd "$smoke_dir"
           env -u PYTHONPATH "$smoke_python" smoke_installed_wheel.py
+          env -u PYTHONPATH "$smoke_python" smoke_installed_wheel.py --visual-handoff unsigned-visual-rehearsal
 
   windows-wheel-smoke:
     runs-on: windows-latest
@@ -93,7 +94,10 @@ jobs:
             Copy-Item -LiteralPath 'scripts/smoke_installed_wheel.py' -Destination $smoke
             Remove-Item -LiteralPath Env:PYTHONPATH -ErrorAction SilentlyContinue
             Push-Location -LiteralPath $smoke
-            try { Invoke-Checked $python @('smoke_installed_wheel.py','--browser') }
+            try {
+              Invoke-Checked $python @('smoke_installed_wheel.py','--browser')
+              Invoke-Checked $python @('smoke_installed_wheel.py','--visual-handoff','unsigned-visual-rehearsal')
+            }
             finally { Pop-Location }
           }
           finally { Remove-Item -LiteralPath $smoke -Recurse -Force }

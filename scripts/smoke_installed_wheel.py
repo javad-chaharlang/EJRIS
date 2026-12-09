@@ -1,5 +1,6 @@
 """Offline smoke of documented install artifacts; no checkout, AI, or real inputs."""
 import argparse
+from contextlib import nullcontext
 import json
 import os
 import shutil
@@ -358,13 +359,27 @@ def run_fresh_response_gate(project: Path, service: OrchestratorService) -> None
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--browser', action='store_true', help='Also inspect the installed dashboard with Chromium.')
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument('--browser', action='store_true', help='Also inspect the installed dashboard with Chromium.')
+    modes.add_argument(
+        '--visual-handoff', metavar='NEW_DIRECTORY', type=Path,
+        help='Keep an anonymous unsigned Visual QA workspace; do not start Studio or any agent.',
+    )
     args = parser.parse_args()
     packaged = Path(scholarly_revision.__file__).resolve()
     assert packaged.is_relative_to(Path(sys.prefix).resolve()), packaged
     for name in ('skill_manifest.json', 'domain_packs.json'):
         assert files('scholarly_revision').joinpath(name).is_file(), name
-    with TemporaryDirectory(prefix='ejris-wheel-smoke-') as temporary:
+    if args.visual_handoff is None:
+        directory = TemporaryDirectory(prefix='ejris-wheel-smoke-')
+    else:
+        handoff = args.visual_handoff.expanduser().absolute()
+        try:
+            handoff.mkdir(mode=0o700, exist_ok=False)
+        except OSError as exc:
+            parser.error(f'cannot create a new visual handoff directory: {exc}')
+        directory = nullcontext(handoff)
+    with directory as temporary:
         root = Path(temporary)
         manuscript = root / 'anonymous.docx'
         doc = Document()
@@ -400,6 +415,11 @@ def main():
             for issue in result.report.issues
         )
         run_fresh_response_gate(project, service)
+        if args.visual_handoff is not None:
+            print(f'Anonymous workspace for local Visual QA: {workspace}')
+            print(f'Five unsigned review artifacts: {project / "outputs"}')
+            print('Synthetic rehearsal only. No visual or release approval was recorded.')
+            return
         smoke_agent(project)
         smoke_studio(workspace, browser=args.browser)
     print('Installed EJRIS wheel: local synthetic intake, fresh synthetic plan/text/package decisions, verified revision, configured QA, verified response and blocked release, governed offline agent checks, and Studio launch/stop passed.')

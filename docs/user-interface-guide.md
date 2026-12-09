@@ -169,3 +169,45 @@ is missing or failed.
 If an artifact changes after visual approval, its hash no longer matches and
 the approval is stale. Repeat the affected deterministic checks, visual
 inspection, and final approval before creating a new release version.
+
+### Rehearse Visual QA with a fresh installed wheel
+
+To test the handoff without using a private manuscript, use the matching
+source checkout to build and install a non-editable wheel into a dedicated
+virtual environment (`python -m pip wheel --no-deps . --wheel-dir dist`,
+then install the resulting `.whl` with that environment's `python -m pip install`).
+Using the same environment, run the matching
+`scripts/smoke_installed_wheel.py` from outside the checkout:
+
+```powershell
+python "C:\path\to\EJRIS\scripts\smoke_installed_wheel.py" --visual-handoff "$HOME\ejris-visual-rehearsal"
+ejris-studio
+```
+
+Choose a **new directory** under a private local folder, not a shared or
+cloud-synced location. The command does not overwrite existing files.
+The smoke script creates its own anonymous DOCX inputs and stops at
+**Visual QA**. It does not start a provider, record a visual or release
+approval, or publish anything. Use the printed `workspace` path in
+Studio's **Workspace root**, select **Wheel Smoke**, and open **Visual QA**.
+
+Inspect these five local downloads in this order:
+
+1. **Revised_Manuscript_Highlighted.docx**: check page breaks, layout, tables,
+   captions, and the intended highlight.
+2. **Revised_Manuscript_Clean.docx**: confirm the same text without revision
+   highlighting and no file repair warnings. Inspect both Word layouts.
+3. **Response_to_Reviewers.docx**: match the exact reviewer comment,
+   response, and location of the actual edit.
+4. **Revision_Master.xlsx**: confirm the approval state and approved draft
+   reference agree with the verified response and change.
+5. **Scientific_QA_Report.xlsx**: check open findings and blockers;
+   an unresolved finding is not an approval.
+
+If a hash changes, download and inspect the new version before recording any
+decision. The rehearsal is not sign-off on a real manuscript. For actual
+release, the named researcher first confirms the five exact artifacts, then
+separately verifies the evaluated artifact hashes and provides explicit final
+authorization in **Final Release**. A local package is not permission to
+send or publish it. Do not select or upload private materials for this
+rehearsal.
