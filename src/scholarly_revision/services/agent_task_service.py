@@ -15,6 +15,7 @@ from scholarly_revision.models.agent_task import (
 )
 from scholarly_revision.services.agent_context_service import AgentContextService, validate_memory_context
 from scholarly_revision.services.agent_run_registry import AgentRunRegistry
+from scholarly_revision.services.agent_output_integrity import validated_output_snapshot
 from scholarly_revision.services.agent_dependencies import dependency_graph, validate_prerequisite_snapshot
 from scholarly_revision.services.project_state_service import ProjectStateService
 from scholarly_revision.skill_registration import SKILL_ID, manuscript_skill_registry
@@ -398,6 +399,7 @@ class AgentTaskService:
 
     def decide_output(
         self, task_id: str, decision: AgentAuthorDecision | str, *, actor: str,
+        expected_output_fingerprint: str | None = None,
     ) -> AgentRun:
         actor = actor.strip()
         if not actor:
@@ -409,6 +411,13 @@ class AgentTaskService:
         if not run.validation_passed:
             raise ValueError('invalid output cannot be approved for import')
         choice = AgentAuthorDecision(decision)
+        fingerprint = None
+        if choice is AgentAuthorDecision.APPROVE_IMPORT:
+            if run.status is not AgentRunStatus.AUTHOR_REVIEW:
+                raise ValueError('run is not ready for author review')
+            fingerprint = validated_output_snapshot(self.registry, task, run).fingerprint
+            if expected_output_fingerprint is not None and fingerprint != expected_output_fingerprint:
+                raise ValueError('reviewed output fingerprint changed; review again')
         now = datetime.now(UTC)
         run_status = (
             AgentRunStatus.APPROVED
@@ -421,6 +430,7 @@ class AgentTaskService:
         updated_run = run.model_copy(update={
             'status': run_status, 'updated_at': now, 'author_decision': choice,
             'author_decision_by': actor, 'author_decision_at': now,
+            'approved_output_fingerprint': fingerprint,
         })
         updated_task = task.model_copy(update={'status': task_status, 'updated_at': now})
         self.registry.save_run(updated_run)
@@ -428,6 +438,7 @@ class AgentTaskService:
         self.registry.write_run_json(run.run_id, 'author_decision.json', {
             'decision': choice.value, 'decision_maker': actor,
             'decision_timestamp': now.isoformat(), 'approval_inferred': False,
+            'output_fingerprint': fingerprint,
         })
         self._event('AGENT_OUTPUT_DECISION', choice.value.lower(), actor, updated_task, {
             'run_id': run.run_id, 'decision': choice.value,
@@ -444,6 +455,7 @@ class AgentTaskService:
         run = self.registry.load_run(task.active_run_id)
         if run.author_decision is not AgentAuthorDecision.APPROVE_IMPORT:
             raise PermissionError('author import approval is missing')
+        validated_output_snapshot(self.registry, task, run, require_approval=True)
         now = datetime.now(UTC)
         updated_run = run.model_copy(update={'status': AgentRunStatus.IMPORTED, 'updated_at': now})
         updated_task = task.model_copy(update={'status': AgentTaskStatus.IMPORTED, 'updated_at': now})

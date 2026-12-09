@@ -8,6 +8,7 @@ from scholarly_revision.models.agent_task import AgentTaskStatus, AgentTaskType
 from scholarly_revision.models.enums import ApprovalState
 from scholarly_revision.models.reviewer import ReviewerComment, RevisionAction
 from scholarly_revision.services.agent_run_registry import AgentRunRegistry
+from scholarly_revision.services.agent_output_integrity import validated_output_snapshot
 from scholarly_revision.services.agent_task_service import AgentTaskService
 from scholarly_revision.services.gap_analysis_service import read_json, write_json
 from scholarly_revision.services.orchestrator_service import OrchestratorService
@@ -31,6 +32,9 @@ class AgentAssistedWorkflow:
         self.state = ProjectStateService(self.root)
 
     def import_approved_output(self, task_id: str, *, actor: str) -> AgentImportResult:
+        actor = actor.strip()
+        if not actor:
+            raise ValueError('a named author is required to import agent output')
         task = self.registry.load_task(task_id)
         if task.status is not AgentTaskStatus.APPROVED or not task.active_run_id:
             raise PermissionError('Agent output requires explicit APPROVE_IMPORT before import')
@@ -41,7 +45,7 @@ class AgentAssistedWorkflow:
             or not run.validation_passed
         ):
             raise PermissionError('run is not valid and author-approved')
-        output = read_json(self.registry.run_dir(run.run_id) / 'validated_output.json')
+        output = validated_output_snapshot(self.registry, task, run, require_approval=True).data
         handlers = {
             AgentTaskType.COMMENT_INTERPRETATION: self._comments,
             AgentTaskType.GAP_ANALYSIS: self._gap,

@@ -319,6 +319,8 @@ class AgentWorkerService:
             'status': AgentRunStatus.AUTHOR_REVIEW, 'progress_percent': 100,
             'updated_at': ready, 'validation_passed': True,
             'validation_error_codes': [], 'artifact_paths': artifacts,
+            'validated_output_sha256': sha256_file(run_dir / 'validated_output.json'),
+            'validation_report_sha256': sha256_file(run_dir / 'validation_report.json'),
         })
         approved_task = self.registry.load_task(task_id).model_copy(update={
             'status': AgentTaskStatus.AUTHOR_REVIEW, 'updated_at': ready,

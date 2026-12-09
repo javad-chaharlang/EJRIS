@@ -12,6 +12,7 @@ from scholarly_revision.models.agent_task import (
     AgentTaskStatus, AgentTaskType, TransmissionDecision,
 )
 from scholarly_revision.services.agent_run_registry import AgentRunRegistry
+from scholarly_revision.services.agent_output_integrity import validated_output_snapshot
 from scholarly_revision.services.agent_task_service import AgentTaskService
 from scholarly_revision.services.agent_worker_service import AgentWorkerService
 from scholarly_revision.services.gap_analysis_service import read_json
@@ -462,6 +463,21 @@ def render(orchestrator, project_root, actor) -> None:
                            (' · synthetic test' if receipt.get('synthetic') else ''))
             raw_stdout = run_dir / 'raw_stdout.txt'
             validated = run_dir / 'validated_output.json'
+            output_snapshot = None
+            output_confirmed = False
+            if task.status in {AgentTaskStatus.AUTHOR_REVIEW, AgentTaskStatus.APPROVED}:
+                try:
+                    output_snapshot = validated_output_snapshot(local_registry, task, run,
+                        require_approval=task.status is AgentTaskStatus.APPROVED)
+                except (OSError, ValueError, RuntimeError) as exc:
+                    st.warning(redact_exception(exc))
+                if output_snapshot is not None:
+                    with st.expander('خروجی اعتبارسنجی‌شده' if fa else 'Review exact validated output', expanded=True):
+                        st.caption(output_snapshot.fingerprint)
+                        st.json(output_snapshot.data, expanded=True)
+                        if task.status is AgentTaskStatus.AUTHOR_REVIEW:
+                            output_confirmed = st.checkbox('نسخه دقیق خروجی را بررسی کردم.' if fa else 'I reviewed this exact validated output.',
+                                key=f'output_review_{scope}_{run.run_id}_{output_snapshot.fingerprint}')
             with st.container(horizontal=True):
                 if raw_stdout.is_file():
                     st.download_button(
@@ -485,13 +501,14 @@ def render(orchestrator, project_root, actor) -> None:
                     'Approve Import', icon=':material/check_circle:',
                     disabled=(
                         task.status is not AgentTaskStatus.AUTHOR_REVIEW
-                        or not actor.strip()
+                        or not actor.strip() or output_snapshot is None or not output_confirmed
                     ),
                     key=f'approve_import_{task_id}',
                 ):
                     try:
                         local_service.decide_output(
                             task_id, AgentAuthorDecision.APPROVE_IMPORT, actor=actor,
+                            expected_output_fingerprint=output_snapshot.fingerprint,
                         )
                         st.rerun(scope='fragment')
                     except Exception as exc:
@@ -507,7 +524,7 @@ def render(orchestrator, project_root, actor) -> None:
                     st.rerun(scope='fragment')
                 if st.button(
                     'Import approved output', icon=':material/download_done:',
-                    disabled=task.status is not AgentTaskStatus.APPROVED,
+                    disabled=task.status is not AgentTaskStatus.APPROVED or output_snapshot is None or not actor.strip(),
                     key=f'import_output_{task_id}',
                 ):
                     try:

@@ -803,3 +803,79 @@ def test_explicit_queue_retry_recovers_only_exact_published_run(project, monkeyp
     assert not (directory / 'provider_receipt.json').exists()
     with pytest.raises(PermissionError, match='explicit transmission approval'):
         service.queue(task.task_id, actor=actor)
+
+
+def _validated_gap_output(project):
+    from ejris.core import MockProvider
+    from scholarly_revision.services.agent_worker_service import AgentWorkerService
+    service, task, _, comment = _prepared_gap(project)
+    service.transmission_decision(task.task_id, TransmissionDecision.APPROVE_TRANSMISSION, actor='Synthetic Author')
+    run = service.queue(task.task_id, actor='Synthetic Author')
+    provider = MockProvider(json.dumps({'assessments': [{
+        'comment_id': comment['comment_id'], 'original_comment': comment['original_comment'],
+        'coverage_status': 'NOT_ADDRESSED', 'interpretation': 'Synthetic review.',
+    }]}))
+    assert AgentWorkerService(project, provider=provider).run(task.task_id) == 0
+    return service, task, service.registry.load_run(run.run_id)
+
+
+@pytest.mark.parametrize('name', ['validated_output.json', 'validation_report.json'])
+@pytest.mark.parametrize('when', ['before_approval', 'after_approval'])
+def test_tampered_output_never_enters_project(project, name, when):
+    from scholarly_revision.models.agent_run import AgentAuthorDecision
+    from scholarly_revision.workflows.agent_assisted_workflow import AgentAssistedWorkflow
+    service, task, run = _validated_gap_output(project)
+    if when == 'after_approval':
+        service.decide_output(task.task_id, AgentAuthorDecision.APPROVE_IMPORT, actor='Synthetic Author')
+    path = service.registry.run_dir(run.run_id) / name
+    # Even a semantically equivalent change in bytes requires a new validation.
+    path.write_bytes(path.read_bytes() + b' ')
+    before = service.registry.task_path(task.task_id).read_bytes()
+    if when == 'before_approval':
+        with pytest.raises(ValueError, match='output or validation report changed'):
+            service.decide_output(task.task_id, AgentAuthorDecision.APPROVE_IMPORT, actor='Synthetic Author')
+    else:
+        with pytest.raises(ValueError, match='output or validation report changed'):
+            AgentAssistedWorkflow(project).import_approved_output(task.task_id, actor='Synthetic Author')
+        with pytest.raises(ValueError, match='output or validation report changed'):
+            service.mark_imported(task.task_id, actor='Synthetic Author')
+    assert service.registry.task_path(task.task_id).read_bytes() == before
+    assert not (project / 'working' / 'agent_gap_analysis_staging.json').exists()
+
+
+def test_exact_output_review_and_import_receipt(project):
+    from scholarly_revision.models.agent_run import AgentAuthorDecision
+    from scholarly_revision.services.agent_output_integrity import validated_output_snapshot
+    from scholarly_revision.workflows.agent_assisted_workflow import AgentAssistedWorkflow
+    service, task, run = _validated_gap_output(project)
+    task = service.registry.load_task(task.task_id)
+    snapshot = validated_output_snapshot(service.registry, task, run)
+    with pytest.raises(ValueError, match='reviewed output fingerprint changed'):
+        service.decide_output(task.task_id, AgentAuthorDecision.APPROVE_IMPORT,
+                              actor='Synthetic Author', expected_output_fingerprint='0'*64)
+    approved = service.decide_output(task.task_id, AgentAuthorDecision.APPROVE_IMPORT,
+                                    actor='Synthetic Author', expected_output_fingerprint=snapshot.fingerprint)
+    assert approved.approved_output_fingerprint == snapshot.fingerprint
+    with pytest.raises(ValueError, match='named author'):
+        AgentAssistedWorkflow(project).import_approved_output(task.task_id, actor=' ')
+    assert not (project / 'working' / 'agent_gap_analysis_staging.json').exists()
+    decision = service.registry.run_dir(run.run_id) / 'author_decision.json'
+    original = decision.read_bytes()
+    changed = json.loads(original)
+    changed['output_fingerprint'] = '0'*64
+    decision.write_text(json.dumps(changed))
+    with pytest.raises(PermissionError, match='receipt is inconsistent'):
+        AgentAssistedWorkflow(project).import_approved_output(task.task_id, actor='Synthetic Author')
+    assert not (project / 'working' / 'agent_gap_analysis_staging.json').exists()
+    decision.write_bytes(original)
+    result = AgentAssistedWorkflow(project).import_approved_output(task.task_id, actor='Synthetic Author')
+    assert result.imported
+    assert service.registry.load_task(task.task_id).status is AgentTaskStatus.IMPORTED
+
+
+def test_legacy_unbound_validated_output_requires_new_run(project):
+    from scholarly_revision.models.agent_run import AgentAuthorDecision
+    service, task, run = _validated_gap_output(project)
+    service.registry.save_run(run.model_copy(update={'validated_output_sha256': None}))
+    with pytest.raises(ValueError, match='fingerprint missing'):
+        service.decide_output(task.task_id, AgentAuthorDecision.APPROVE_IMPORT, actor='Synthetic Author')

@@ -73,3 +73,7 @@ Update implementation status only from actual code/test evidence. Do not conflat
 ### Task dependency policy
 
 `src/ejris/core/dependencies.py`: deterministic transitive dependency and cycle validation. `services/agent_dependencies.py`: local task/run prerequisite checks. `AgentTask` and `AgentContextManifest` add backward-compatible default-empty dependency fields; UI creation and run guards use the same service. No automatic task launch or transfer of prior output. CI pending.
+
+### Exact agent-output approval
+
+`services/agent_output_integrity.py` validates byte-level output/report and the combined review fingerprint, plus named import receipt. Worker persists hashes; task service and AgentAssistedWorkflow enforce them. Local UI renders reviewed JSON and scopes acknowledgement to the fingerprint. No automatic import, no migration that fabricates historical approvals. CI pending.
