@@ -563,3 +563,47 @@ def test_browser_visual_handoff_binds_review_to_downloaded_artifacts(tmp_path):
             assert states.load().state is ProjectState.VISUAL_QA
         finally:
             browser.close()
+
+
+def test_browser_final_release_rejects_stale_visual_review_without_receipt(tmp_path):
+    from scholarly_revision.models.project_state import ProjectState
+
+    sys.path.insert(0, str(ROOT / 'tests'))
+    try:
+        from test_finalization_workflow import _setup_local_release_retry
+    finally:
+        sys.path.pop(0)
+    root, states, _ = _setup_local_release_retry(tmp_path / 'stale-visual')
+    (root / 'audit' / 'final_release_approval.json').unlink()
+    with running_studio(tmp_path / 'stale-studio') as url, sync_playwright() as pw:
+        browser = pw.chromium.launch(headless=True)
+        try:
+            page = browser.new_page()
+            page.goto(url)
+            sidebar = page.get_by_test_id('stSidebar')
+            field = sidebar.get_by_role('textbox', name='Workspace root')
+            field.fill(str(root.parent), timeout=30000)
+            field.press('Tab')
+            actor = sidebar.get_by_role('textbox', name='Decision maker')
+            actor.fill('Synthetic negative test')
+            actor.press('Tab')
+            expect(actor).to_have_value('Synthetic negative test')
+            page.get_by_role('button', name='Resume Current Project', exact=True).click(timeout=30000)
+            submit = page.get_by_role('button', name='Build immutable release', exact=True)
+            expect(submit).to_be_enabled()
+            page.get_by_role('textbox', name='Final approver').fill('Synthetic negative test')
+            page.get_by_role('textbox', name=re.compile('Type exactly: RELEASE')).fill(f'RELEASE {root.name}')
+            page.get_by_role('checkbox', name='I approve this exact evaluated artifact set for final release.').press('Space')
+            artifact = root / 'outputs' / 'Revision_Master.xlsx'
+            changed = artifact.read_bytes() + b' '
+            artifact.write_bytes(changed)
+            audit_before = states.timeline_path.read_bytes()
+            submit.click()
+            expect(page.get_by_text('final release requires current visual QA:', exact=False)).to_be_visible()
+            assert not (root / 'audit' / 'final_release_approval.json').exists()
+            assert not (root / 'Submission_Package' / 'release_v001').exists()
+            assert artifact.read_bytes() == changed
+            assert states.timeline_path.read_bytes() == audit_before
+            assert states.load().state is ProjectState.READY_FOR_RELEASE
+        finally:
+            browser.close()

@@ -152,6 +152,8 @@ A release approval must name the decision maker and bind the exact SHA-256
 hashes of the five visually reviewed deliverables. Legacy approvals without
 hashes or approvals for changed files no longer permit packaging. The author
 must inspect changed deliverables and record fresh approval in Final Release.
+A stale visual review or refused consistency preflight does not create or
+replace a final approval receipt, or write reports claiming that approval.
 The package includes only the reviewed `Scientific_QA_Report.xlsx` as
 `Final_QA_Report.xlsx`; alternate operator files cannot substitute for it.
 Packaging rechecks the approved hashes against the copied bytes and removes

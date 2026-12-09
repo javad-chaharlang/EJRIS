@@ -35,7 +35,7 @@ from scholarly_revision.services.comment_approval_service import (
 from scholarly_revision.services.final_release_service import current_final_release_approval
 from scholarly_revision.services.gap_analysis_service import read_json, write_json
 from scholarly_revision.services.manual_visual_qa_service import (
-    import_manual_visual_qa_decisions, prepare_manual_visual_qa_template,
+    evaluate_manual_visual_qa, import_manual_visual_qa_decisions, prepare_manual_visual_qa_template,
 )
 from scholarly_revision.services.project_registry import ProjectRegistry
 from scholarly_revision.services.project_state_service import ProjectStateService
@@ -879,6 +879,9 @@ class OrchestratorService:
             if not path.is_file():
                 raise FileNotFoundError(f'required release artifact is missing: {name}')
             artifacts[name] = sha256_file(path)
+        visual = evaluate_manual_visual_qa(root)
+        if not visual.passed:
+            raise ValueError(f'final release requires current visual QA: {visual.reason}')
         approval = {
             'schema_version': 1, 'approved': True, 'decision': 'APPROVE',
             'decision_maker': decision_maker,
@@ -888,11 +891,12 @@ class OrchestratorService:
             'release_name': release_name,
             'actor': actor,
         }
-        write_json(approval_path, approval)
-        run_final_consistency_check(root, final_approval=approval)
+        run_final_consistency_check(root, final_approval=approval, require_permitted=True)
         report = read_json(root / 'audit' / 'final_release_report.json')
         if not report.get('release_permitted'):
             raise ValueError('final release gate refused the current artifacts')
+        # A refused preflight cannot issue or replace an explicit approval.
+        write_json(approval_path, approval)
         package = build_submission_package(root, release_name)
         return self._finish_local_release(
             states, package, actor=actor, decision_maker=decision_maker,

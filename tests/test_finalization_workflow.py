@@ -261,3 +261,51 @@ def test_visual_qa_requires_named_audit_actor_before_any_write(tmp_path: Path, a
     assert not (root / 'audit' / 'manual_visual_qa_decisions.json').exists()
     assert state.timeline_path.read_bytes() == timeline_before
     assert state.state_path.read_bytes() == state_before
+
+
+@pytest.mark.parametrize('previous_receipt', [False, True])
+def test_final_release_stale_visual_artifact_does_not_issue_receipt(tmp_path, previous_receipt):
+    from scholarly_revision.models.project_state import ProjectState
+
+    root, states, service = _setup_local_release_retry(tmp_path)
+    receipt = root / 'audit' / 'final_release_approval.json'
+    if not previous_receipt:
+        receipt.unlink()
+    artifact = root / 'outputs' / 'Revision_Master.xlsx'
+    # Valid XLSX with changed bytes (a ZIP reader accepts trailing whitespace).
+    artifact.write_bytes(artifact.read_bytes() + b' ')
+    snapshot = {p: p.read_bytes() for p in (root / 'audit').glob('*.json')}
+    audit_before = states.timeline_path.read_bytes()
+    with pytest.raises(ValueError) as error:
+        service.final_release(
+            root, release_name='release_v001', decision_maker='Synthetic final reviewer',
+            confirmation=f'RELEASE {root.name}', actor='Synthetic final reviewer',
+        )
+    assert {p: p.read_bytes() for p in (root / 'audit').glob('*.json')} == snapshot
+    assert states.timeline_path.read_bytes() == audit_before
+    assert states.load().state is ProjectState.READY_FOR_RELEASE
+    assert not (root / 'Submission_Package' / 'release_v001').exists()
+    assert 'requires current visual QA' in str(error.value)
+
+
+def test_failed_final_consistency_does_not_replace_existing_approval(tmp_path):
+    import json
+    from scholarly_revision.models.project_state import ProjectState
+
+    root, states, service = _setup_local_release_retry(tmp_path)
+    receipt = root / 'audit' / 'final_release_approval.json'
+    prior = receipt.read_bytes()
+    qa_path = root / 'audit' / 'scientific_qa_report.json'
+    qa = json.loads(qa_path.read_bytes())
+    qa['final_release_readiness'] = 'BLOCKED'
+    qa_path.write_text(json.dumps(qa), encoding='utf-8')
+    snapshot = {p: p.read_bytes() for p in (root / 'audit').glob('*.json')}
+    with pytest.raises(ValueError, match='final release gate refused'):
+        service.final_release(
+            root, release_name='release_v001', decision_maker='Synthetic final reviewer',
+            confirmation=f'RELEASE {root.name}', actor='Synthetic final reviewer',
+        )
+    assert receipt.read_bytes() == prior
+    assert {p: p.read_bytes() for p in (root / 'audit').glob('*.json')} == snapshot
+    assert states.load().state is ProjectState.READY_FOR_RELEASE
+    assert not (root / 'Submission_Package' / 'release_v001').exists()

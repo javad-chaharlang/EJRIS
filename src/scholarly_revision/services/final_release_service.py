@@ -110,6 +110,7 @@ def evaluate_final_release(
     findings: list[ConsistencyFinding | dict] | None = None,
     *,
     final_approval: dict[str, Any] | None = None,
+    require_permitted: bool = False,
 ) -> FinalReleaseReport:
     root = Path(project_root).expanduser().resolve()
     sources = load_response_sources(root)
@@ -211,7 +212,6 @@ def evaluate_final_release(
         'decision_record': str(visual_evaluation.record_path),
         'notes': visual_evaluation.reason,
     }
-    write_json(visual_path, visual)
     files_open = True
     try:
         Document(highlighted)
@@ -327,6 +327,11 @@ def evaluate_final_release(
             or readiness is FinalReleaseReadiness.READY_WITH_WARNINGS and approved
         ),
     )
+    # A release preflight may evaluate a prospective, not-yet-persisted
+    # approval. Do not write reports claiming it if the package is refused.
+    if require_permitted and not report.release_permitted:
+        raise ValueError('final release gate refused the current artifacts')
+    write_json(visual_path, visual)
     write_json(
         root / 'audit' / 'final_release_checklist.json',
         checklist.model_dump(mode='json'),
