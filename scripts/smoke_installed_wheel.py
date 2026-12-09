@@ -357,6 +357,106 @@ def run_fresh_response_gate(project: Path, service: OrchestratorService) -> None
     assert not (project / 'Submission_Package' / 'synthetic-forbidden').exists()
 
 
+def add_bilingual_fixture(doc) -> None:
+    """Add deliberate structural and directionality probes, not scientific claims."""
+    from io import BytesIO
+
+    from docx.enum.text import WD_ALIGN_PARAGRAPH
+    from docx.oxml import OxmlElement
+    from docx.shared import Inches, Pt
+    from PIL import Image, ImageDraw
+
+    normal = doc.styles['Normal']
+    normal.font.name = 'Arial'
+    normal.font.size = Pt(11)
+    mixed = doc.add_paragraph()
+    mixed.alignment = WD_ALIGN_PARAGRAPH.RIGHT
+    mixed._p.get_or_add_pPr().append(OxmlElement('w:bidi'))
+    mixed.add_run('این بند نمونه برای آزمون چینش است؛ مقدار ').font.rtl = True
+    mixed.add_run('Q = 2.5').font.rtl = False
+    mixed.add_run(' و ارجاع ').font.rtl = True
+    mixed.add_run('[1]').font.rtl = False
+    mixed.add_run(' بدون ادعای پژوهشی آمده است.').font.rtl = True
+
+    image = Image.new('RGB', (480, 128), '#ffffff')
+    draw = ImageDraw.Draw(image)
+    draw.rounded_rectangle((24, 28, 180, 96), radius=12, fill='#dceef4', outline='#175267', width=3)
+    draw.rounded_rectangle((300, 28, 456, 96), radius=12, fill='#dceef4', outline='#175267', width=3)
+    draw.line((195, 62, 285, 62), fill='#175267', width=4)
+    draw.polygon(((285, 62), (273, 54), (273, 70)), fill='#175267')
+    draw.text((94, 55), 'A', fill='#173e4a')
+    draw.text((370, 55), 'B', fill='#173e4a')
+    stream = BytesIO()
+    image.save(stream, format='PNG')
+    stream.seek(0)
+    doc.add_picture(stream, width=Inches(3.2))
+    caption = doc.add_paragraph('Figure 1. Anonymous layout probe', style='Caption')
+    caption.add_run(' (شکل نمونه)').font.rtl = True
+
+    doc.add_paragraph('Table 1. Anonymous values', style='Caption')
+    table = doc.add_table(rows=2, cols=2)
+    table.style = 'Table Grid'
+    table.cell(0, 0).text = 'Item / مورد'
+    table.cell(0, 1).text = 'Value'
+    table.cell(1, 0).text = 'A'
+    table.cell(1, 1).text = '2.5'
+
+    equation = OxmlElement('m:oMath')
+    run = OxmlElement('m:r')
+    text = OxmlElement('m:t')
+    text.text = 'x + 1 = 2'
+    run.append(text)
+    equation.append(run)
+    doc.add_paragraph('Equation 1. ')._p.append(equation)
+
+    doc.add_page_break()
+    doc.add_heading('References', level=1)
+    doc.add_paragraph('[1] Anonymous layout reference for the fixture only.')
+
+
+def verify_bilingual_fixture(source: Path, project: Path) -> None:
+    """Compare every untouched OOXML block plus exact embedded figure bytes."""
+    from zipfile import ZipFile
+
+    from docx.oxml.ns import qn
+    from lxml import etree
+
+    def snapshot(path):
+        with ZipFile(path) as archive:
+            body = etree.fromstring(archive.read('word/document.xml')).find(qn('w:body'))
+            figures = {name: sha256(archive.read(name)).hexdigest()
+                       for name in archive.namelist() if name.startswith('word/media/')}
+            relationships = archive.read('word/_rels/document.xml.rels')
+        return body, figures, relationships
+
+    def block(node):
+        return (node.tag, tuple(sorted(node.attrib.items())), node.text,
+                tuple(block(child) for child in node))
+
+    before, figures, relationships = snapshot(source)
+    assert len(figures) == 1
+    assert [element.tag for element in before] == [
+        qn(f'w:{name}') for name in ('p', 'p', 'p', 'p', 'p', 'p', 'tbl', 'p', 'p', 'p', 'p', 'sectPr')
+    ]
+    assert [node.text for node in before[2].iter(qn('w:t'))] == [
+        'این بند نمونه برای آزمون چینش است؛ مقدار ', 'Q = 2.5', ' و ارجاع ', '[1]',
+        ' بدون ادعای پژوهشی آمده است.',
+    ]
+    assert next(before[2].iter(qn('w:bidi')), None) is not None
+    assert next(before[3].iter(qn('w:drawing')), None) is not None
+    assert next(before[7].iter(qn('m:t'))).text == 'x + 1 = 2'
+    assert next(before[8].iter(qn('w:br'))).get(qn('w:type')) == 'page'
+    for name in ('Revised_Manuscript_Clean.docx', 'Revised_Manuscript_Highlighted.docx'):
+        after, revised_figures, revised_relationships = snapshot(project / 'outputs' / name)
+        assert revised_figures == figures
+        assert revised_relationships == relationships
+        assert len(after) == len(before)
+        assert block(after[1]) != block(before[1])  # only approved prose block
+        assert [block(item) for n, item in enumerate(after) if n != 1] == [
+            block(item) for n, item in enumerate(before) if n != 1
+        ]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     modes = parser.add_mutually_exclusive_group()
@@ -365,7 +465,11 @@ def main():
         '--visual-handoff', metavar='NEW_DIRECTORY', type=Path,
         help='Keep an anonymous unsigned Visual QA workspace; do not start Studio or any agent.',
     )
+    parser.add_argument('--bilingual', action='store_true',
+                        help='Use the sibling English/Persian layout fixture with --visual-handoff.')
     args = parser.parse_args()
+    if args.bilingual and args.visual_handoff is None:
+        parser.error('--bilingual requires --visual-handoff')
     packaged = Path(scholarly_revision.__file__).resolve()
     assert packaged.is_relative_to(Path(sys.prefix).resolve()), packaged
     for name in ('skill_manifest.json', 'domain_packs.json'):
@@ -385,6 +489,8 @@ def main():
         doc = Document()
         doc.add_heading('Introduction', level=1)
         doc.add_paragraph('We discuss an adaptive method. No new results are asserted.')
+        if args.bilingual:
+            add_bilingual_fixture(doc)
         doc.save(manuscript)
         review = root / 'review.docx'
         doc = Document()
@@ -395,7 +501,9 @@ def main():
         service = OrchestratorService(workspace)
         created = service.create_project(
             NewProjectRequest(
-                workspace_root=workspace, project_name='Wheel Smoke', manuscript_id='SYN-WHEEL',
+                workspace_root=workspace,
+                project_name='Wheel Smoke Bilingual' if args.bilingual else 'Wheel Smoke',
+                manuscript_id='SYN-WHEEL-FA-EN' if args.bilingual else 'SYN-WHEEL',
                 manuscript_title='Anonymous fixture', journal='Synthetic Journal',
                 revision_round=1, reviewer_count=1, manuscript_language='English',
                 response_language='English', citation_style='numeric',
@@ -415,6 +523,9 @@ def main():
             for issue in result.report.issues
         )
         run_fresh_response_gate(project, service)
+        if args.bilingual:
+            verify_bilingual_fixture(manuscript, project)
+            print('Bilingual OOXML check: only approved prose changed; all other blocks and figure bytes match.')
         if args.visual_handoff is not None:
             print(f'Anonymous workspace for local Visual QA: {workspace}')
             print(f'Five unsigned review artifacts: {project / "outputs"}')

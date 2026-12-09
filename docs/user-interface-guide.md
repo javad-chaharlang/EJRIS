@@ -211,3 +211,12 @@ separately verifies the evaluated artifact hashes and provides explicit final
 authorization in **Final Release**. A local package is not permission to
 send or publish it. Do not select or upload private materials for this
 rehearsal.
+
+
+For a separate Persian/English layout rehearsal, add `--bilingual` and use
+a different new directory. Select **Wheel Smoke Bilingual** in Studio. In
+both revised DOCX files, inspect the right-to-left Persian paragraph beside
+the left-to-right term, decimal and citation; check that the caption stays
+with its figure, the table is readable, the equation is intact, and the
+references start after the intentional page break. The automated test checks
+ordered Word XML and exact figure bytes, not visual layout in desktop Word.
