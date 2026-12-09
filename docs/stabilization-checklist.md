@@ -22,9 +22,12 @@ or full power-loss durability.
 
 The non-editable wheel smoke uses fresh anonymous DOCX inputs and follows
 the normal intake, plan approval, exact text and comment approval, verified
-application and deterministic QA workflow without pre-seeding project state.
+application, deterministic QA, response export, trace verification and workbook
+synchronization without pre-seeding project state.
 All named decisions are explicitly test-only and never a human sign-off.
-It stops before response preparation, visual inspection and release. The
+It verifies that a changed approved response is rejected and release remains
+blocked at an unsigned, hash-bound visual-inspection template. It performs
+no visual sign-off or release. The
 Windows job also opens the installed Studio dashboard in Chromium. It needs no service
 credentials and starts and stops only its own local test server. This check
 is not a certification of all Windows versions or live provider use.

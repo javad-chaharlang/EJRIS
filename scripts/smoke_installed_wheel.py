@@ -175,6 +175,7 @@ def smoke_agent(project: Path) -> None:
 
 
 FIXTURE_ACTOR = 'Synthetic CI Fixture Actor (not a human sign-off)'
+FIXTURE_RESPONSE = 'The synthetic change clarifies the terminology in the introduction.'
 
 
 def assert_restricted(action, expected_state: str) -> None:
@@ -257,7 +258,7 @@ def run_fresh_manuscript_gate(project: Path, service: OrchestratorService, sourc
     assert_restricted(lambda: service.apply_revisions(project, actor=FIXTURE_ACTOR), 'TEXT_APPROVAL')
     service.record_comment_approval(
         project, comment_id=comment_id,
-        proposed_response='The synthetic change clarifies the terminology in the introduction.',
+        proposed_response=FIXTURE_RESPONSE,
         decision='APPROVE_PACKAGE', decision_maker=FIXTURE_ACTOR, actor=FIXTURE_ACTOR,
         approved_draft_ids=[draft['draft_id']],
         expected_review_hash=review_record_fingerprint(review),
@@ -271,6 +272,80 @@ def run_fresh_manuscript_gate(project: Path, service: OrchestratorService, sourc
     assert validate_text_equivalence(marked, clean)
     assert new_text in [paragraph.text for paragraph in Document(clean).paragraphs]
     assert not (project / 'audit' / 'final_release_approval.json').exists()
+
+
+def run_fresh_response_gate(project: Path, service: OrchestratorService) -> None:
+    from openpyxl import load_workbook
+    from scholarly_revision.models.release import MANUAL_VISUAL_QA_ARTIFACTS
+    from scholarly_revision.services.gap_analysis_service import read_json, write_json
+
+    path = service.prepare_response(project, actor=FIXTURE_ACTOR)
+    payload = read_json(path)
+    entry, = payload['entries']
+    assert entry['comment_id'] == 'R1-C01'
+    assert entry['exact_comment'] == '1. Please clarify the terminology in the anonymous fixture.'
+    assert entry['author_response'] == FIXTURE_RESPONSE
+    action, = entry['approved_actions']
+    change, = entry['applied_changes']
+    assert entry['related_action_ids'] == [action['action_id']]
+    assert entry['related_change_ids'] == [change['change_id']]
+    assert entry['verified_locations']
+    entry.update(changes_made=FIXTURE_RESPONSE, resolution='FULLY_ADDRESSED')
+    completed = path.with_name('anonymous-completed-response.json')
+    entry['author_response'] = 'Unapproved replacement must not survive.'
+    write_json(completed, payload)
+    assert_restricted(
+        lambda: service.generate_response(project, completed, actor=FIXTURE_ACTOR),
+        'response changed after researcher approval',
+    )
+    assert not (project / 'outputs' / 'Response_to_Reviewers.docx').exists()
+    entry['author_response'] = FIXTURE_RESPONSE
+    generated = service.generate_response(
+        project, write_json(completed, payload), actor=FIXTURE_ACTOR
+    )
+    assert generated.response_letter_path.is_file()
+    verified = service.verify_response(project, actor=FIXTURE_ACTOR)
+    assert verified.passed and verified.verified_count == 1
+    record, = verified.package.entries
+    assert record.author_response == FIXTURE_RESPONSE and record.author_approved
+    assert record.related_action_ids == [action['action_id']]
+    assert record.related_change_ids == [change['change_id']]
+    assert record.verified_locations == entry['verified_locations']
+
+    workbook = load_workbook(project / 'outputs' / 'Revision_Master.xlsx', read_only=True)
+    try:
+        header, *rows = workbook['Response_Map'].values
+        mapped, = [dict(zip(header, row)) for row in rows if row[header.index('Comment ID')]]
+        assert mapped['Comment ID'] == record.comment_id
+        assert mapped['Response Entry ID'] == record.response_entry_id
+        assert mapped['Response Draft'] == FIXTURE_RESPONSE
+        assert mapped['Change IDs'] == change['change_id']
+        assert mapped['Verification Status'] == 'VERIFIED'
+        assert mapped['Exact Comment Verified'] is True
+        assert mapped['Author Approval'] is True
+    finally:
+        workbook.close()
+
+    states = ProjectStateService(project)
+    state = states.load()
+    assert state.state is ProjectState.VISUAL_QA
+    unsigned = read_json(service.prepare_visual_qa(project, actor=FIXTURE_ACTOR))
+    artifacts = unsigned['decisions']
+    assert tuple(item['artifact_name'] for item in artifacts) == MANUAL_VISUAL_QA_ARTIFACTS
+    for item in artifacts:
+        assert not item['decision'] and not item['decision_maker']
+        assert item['opened_successfully'] is None
+        assert item['artifact_sha256'] == sha256(
+            (project / 'outputs' / item['artifact_name']).read_bytes()
+        ).hexdigest()
+    assert not service.available_actions(project)['final_release']
+    assert_restricted(lambda: service.final_release(
+        project, release_name='synthetic-forbidden', actor=FIXTURE_ACTOR,
+        decision_maker=FIXTURE_ACTOR, confirmation=f'RELEASE {state.project_id}',
+    ), 'VISUAL_QA')
+    assert not (project / 'audit' / 'final_release_approval.json').exists()
+    assert not (project / 'audit' / 'manual_visual_qa_decisions.json').exists()
+    assert not (project / 'Submission_Package' / 'synthetic-forbidden').exists()
 
 
 def main():
@@ -316,9 +391,10 @@ def main():
             issue.category == 'TERMINOLOGY' and any('adaptive method' in evidence for evidence in issue.evidence)
             for issue in result.report.issues
         )
+        run_fresh_response_gate(project, service)
         smoke_agent(project)
         smoke_studio(workspace, browser=args.browser)
-    print('Installed EJRIS wheel: local synthetic intake, fresh synthetic plan/text/package decisions, verified revision, configured QA, governed offline agent checks, and Studio launch/stop passed.')
+    print('Installed EJRIS wheel: local synthetic intake, fresh synthetic plan/text/package decisions, verified revision, configured QA, verified response and blocked release, governed offline agent checks, and Studio launch/stop passed.')
 
 
 if __name__ == '__main__':
