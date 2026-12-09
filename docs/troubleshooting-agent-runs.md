@@ -74,6 +74,14 @@ If the partial import has already saved the run as imported but the task
 is still approved, Agent Monitor offers **Resume interrupted import**.
 The same actor must retry; EJRIS verifies the exact staging receipt,
 approval and current source, and updates the task without rewriting the
-imported run or staged bytes. This does not recover full gap imports,
-interruptions before the staging audit, or interruptions after writing
-both statuses but before the completion audit.
+imported run or staged bytes.
+
+For a partial import whose run and task are both already imported but the
+completion audit never started, the local maintenance API
+`AgentAssistedWorkflow.repair_partial_gap_import_audit(task_id, actor=...)`
+can record just the missing audit. It requires the same staging actor,
+the exact approval and staged bytes, unchanged source context and a
+continuous project timeline. It neither rewrites the imported statuses
+nor reruns the import. This API is not a general audit repair: a missing
+sequence entry after the audit started, interruptions before the staging
+audit, and full gap imports still require manual review.

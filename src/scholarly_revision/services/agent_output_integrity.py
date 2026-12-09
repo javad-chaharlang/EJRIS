@@ -102,10 +102,10 @@ def validated_output_snapshot(registry: AgentRunRegistry, task: AgentTask, run: 
     if recovering_partial_gap and not (
         require_approval and require_current_context
         and task.task_type is AgentTaskType.GAP_ANALYSIS
-        and task.status is AgentTaskStatus.APPROVED
+        and task.status in {AgentTaskStatus.APPROVED, AgentTaskStatus.IMPORTED}
         and run.status is AgentRunStatus.IMPORTED
     ):
-        raise PermissionError('partial gap recovery requires exact split import status')
+        raise PermissionError('partial gap recovery requires exact imported run status')
     if require_approval:
         expected_status = AgentRunStatus.IMPORTED if recovering_partial_gap else AgentRunStatus.APPROVED
         if (run.status is not expected_status

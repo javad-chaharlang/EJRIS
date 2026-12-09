@@ -450,6 +450,11 @@ class AgentTaskService:
         if not actor:
             raise ValueError('a named author is required to import agent output')
         task = self.registry.load_task(task_id)
+        with self.registry.lock(f'import-finalize-{task.task_id}'):
+            return self._finalize_import(task.task_id, actor=actor)
+
+    def _finalize_import(self, task_id: str, *, actor: str) -> AgentRun:
+        task = self.registry.load_task(task_id)
         if task.status is not AgentTaskStatus.APPROVED or not task.active_run_id:
             raise PermissionError('import requires explicit APPROVE_IMPORT')
         run = self.registry.load_run(task.active_run_id)

@@ -97,7 +97,49 @@ class AgentAssistedWorkflow:
         self._event('AGENT_INTERPRETATIONS_IMPORTED', actor, task, len(incoming))
         return False, len(incoming), 'Approved interpretations imported; manuscript unchanged.'
 
+    def repair_partial_gap_import_audit(self, task_id: str, *, actor: str) -> AgentImportResult:
+        """Explicit maintenance path; never replays import handlers or status writes."""
+        actor = actor.strip()
+        if not actor:
+            raise ValueError('a named author is required to repair import audit')
+        registered = self.registry.load_task(task_id)
+        with self.registry.lock(f'import-finalize-{registered.task_id}'):
+            task = self.registry.load_task(registered.task_id)
+            if task.status is not AgentTaskStatus.IMPORTED or not task.active_run_id:
+                raise PermissionError('audit repair requires an already imported task')
+            run = self.registry.load_run(task.active_run_id)
+            snapshot = validated_output_snapshot(
+                self.registry, task, run, require_approval=True, recovering_partial_gap=True,
+            )
+            state = self.state.load()
+            events = self.state.timeline()
+            if (state.project_id != task.project_id or len(events) != state.sequence + 1
+                    or any(event.sequence != i or event.project_id != state.project_id
+                           for i, event in enumerate(events))):
+                raise ValueError('project audit timeline is not continuous; manual review required')
+            if any(event.event_type == 'AGENT_OUTPUT_IMPORTED'
+                   and event.details.get('task_id') == task.task_id
+                   and event.details.get('run_id') == run.run_id for event in events):
+                raise ValueError('import completion audit already recorded')
+            count = self._checked_gap_staging(task, run, snapshot, actor, events)
+            if count is None:
+                raise ValueError('exact partial gap staging receipt is required')
+            self.state.record_event(
+                event_type='AGENT_OUTPUT_IMPORTED', action='import_agent_output', actor=actor,
+                details={'task_id': task.task_id, 'task_type': task.task_type.value,
+                         'task_status': task.status.value, 'run_id': run.run_id,
+                         'recovered_missing_audit': True},
+            )
+            return AgentImportResult(
+                task.task_id, task.task_type.value, True, True, count,
+                'Existing partial gap import verified; missing audit recorded.',
+            )
+
     def _recover_partial_gap_status(self, task, run, actor):
+        with self.registry.lock(f'import-finalize-{task.task_id}'):
+            return self._finish_partial_gap_status(task, run, actor)
+
+    def _finish_partial_gap_status(self, task, run, actor):
         snapshot = validated_output_snapshot(
             self.registry, task, run, require_approval=True, recovering_partial_gap=True,
         )

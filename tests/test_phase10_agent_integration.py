@@ -978,3 +978,65 @@ def test_retry_partial_gap_after_staging(project, monkeypatch, retry, interrupti
     finished = [e for e in ProjectStateService(project).timeline()
                 if e.event_type == 'AGENT_OUTPUT_IMPORTED']
     assert len(finished) == (1 if retry == 'exact' else 0)
+
+
+@pytest.mark.parametrize('case', ['exact', 'actor', 'staging', 'source', 'approval', 'timeline'])
+def test_repair_partial_gap_completion_audit_only(project, monkeypatch, case):
+    from scholarly_revision.models.agent_run import AgentAuthorDecision, AgentRunStatus
+    from scholarly_revision.services.project_state_service import ProjectStateService
+    from scholarly_revision.workflows.agent_assisted_workflow import AgentAssistedWorkflow
+
+    service, task, run = _validated_gap_output(project)
+    actor = 'Synthetic Author'
+    service.decide_output(task.task_id, AgentAuthorDecision.APPROVE_IMPORT, actor=actor)
+
+    def interrupt(*args, **kwargs):
+        raise OSError('synthetic interruption before final audit append')
+
+    workspace = OrchestratorService(project.parent)
+    first = AgentAssistedWorkflow(project, workspace)
+    if case == 'timeline':
+        monkeypatch.setattr(first.tasks.state, '_append', interrupt)
+    else:
+        monkeypatch.setattr(first.tasks.state, 'record_event', interrupt)
+    with pytest.raises(OSError, match='synthetic interruption'):
+        first.import_approved_output(task.task_id, actor=actor)
+    assert service.registry.load_task(task.task_id).status is AgentTaskStatus.IMPORTED
+    assert service.registry.load_run(run.run_id).status is AgentRunStatus.IMPORTED
+    state = ProjectStateService(project)
+    completion = lambda: [e for e in state.timeline() if e.event_type == 'AGENT_OUTPUT_IMPORTED']
+    assert not completion()
+
+    stage = project / 'working' / 'agent_gap_analysis_staging.json'
+    directory = service.registry.run_dir(run.run_id)
+    source = project / 'working' / 'reviewer_comments.json'
+    receipt = directory / 'author_decision.json'
+    if case == 'actor':
+        actor = 'Other Synthetic Author'
+    elif case in {'staging', 'source'}:
+        path = stage if case == 'staging' else source
+        path.write_bytes(path.read_bytes() + b' ')
+    elif case == 'approval':
+        decision = json.loads(receipt.read_bytes())
+        decision['output_fingerprint'] = '0' * 64
+        receipt.write_text(json.dumps(decision), encoding='utf-8')
+    snapshot = {p: p.read_bytes() for p in (
+        stage, directory / 'run_manifest.json', receipt, source,
+        service.registry.task_path(task.task_id),
+    )}
+
+    fresh = AgentAssistedWorkflow(project, workspace)
+    if case == 'exact':
+        repair = fresh.repair_partial_gap_import_audit(task.task_id, actor=actor)
+        assert repair.imported and repair.staged and repair.record_count == 1
+        assert completion()[0].details['recovered_missing_audit'] is True
+        with pytest.raises(ValueError, match='already recorded'):
+            fresh.repair_partial_gap_import_audit(task.task_id, actor=actor)
+        assert len(completion()) == 1
+    else:
+        audit_before = state.timeline_path.read_bytes()
+        with pytest.raises((ValueError, PermissionError), match='changed|same actor|inconsistent|not continuous'):
+            fresh.repair_partial_gap_import_audit(task.task_id, actor=actor)
+        assert state.timeline_path.read_bytes() == audit_before
+        assert not completion()
+    assert all(p.read_bytes() == data for p, data in snapshot.items())
