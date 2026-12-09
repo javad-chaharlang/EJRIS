@@ -12,6 +12,7 @@ from openpyxl.utils import get_column_letter, quote_sheetname
 from openpyxl.worksheet.datavalidation import DataValidation
 from openpyxl.workbook.defined_name import DefinedName
 
+from scholarly_revision.models.comment_approval import CommentApprovalRecord
 from scholarly_revision.models.enums import (
     ApprovalDecision,
     ApprovalGateStatus,
@@ -602,6 +603,7 @@ def update_revision_execution_workbook(
     output_version: str | None,
     document_verification_status: str,
     blocked_change_count: int = 0,
+    comment_approvals: Iterable[CommentApprovalRecord] = (),
 ) -> Path:
     '''Synchronize Phase 5 state without generating reviewer-response prose.'''
 
@@ -731,7 +733,11 @@ def update_revision_execution_workbook(
             change_sheet.cell(row, change_headers[header], value)
 
     response = workbook['Response_Map']
-    response_headers = _header_columns(response)
+    approvals = {record.comment_id: record for record in comment_approvals}
+    if approvals:
+        response_headers = _append_missing_headers(
+            response, ('Preapplication Decision', 'Approved Draft IDs'),
+        )
     if response.max_row > 1:
         response.delete_rows(2, response.max_row - 1)
     for index, comment in enumerate(validated_comments.values(), start=1):
@@ -751,6 +757,13 @@ def update_revision_execution_workbook(
             False,
             'Mapping prepared; final reviewer response has not been generated.',
         ])
+        record = approvals.get(comment.comment_id)
+        if record is not None:
+            # The release-bound workbook keeps non-identifying links only; actor
+            # and timestamp remain in the private, exact approval packet.
+            row = response.max_row
+            response.cell(row, response_headers['Preapplication Decision'], record.decision.value)
+            response.cell(row, response_headers['Approved Draft IDs'], _join(record.approved_draft_ids))
 
     dashboard = workbook['Dashboard']
     metrics = {

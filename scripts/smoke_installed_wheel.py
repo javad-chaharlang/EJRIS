@@ -323,6 +323,14 @@ def run_fresh_response_gate(project: Path, service: OrchestratorService) -> None
         assert mapped['Verification Status'] == 'VERIFIED'
         assert mapped['Exact Comment Verified'] is True
         assert mapped['Author Approval'] is True
+        approval, = read_json(project / 'working' / 'comment_approval_packet.json')['records']
+        assert approval['decision_maker'] == FIXTURE_ACTOR
+        assert approval['decision_timestamp']
+        draft_id, = approval['approved_draft_ids']
+        assert mapped['Preapplication Decision'] == approval['decision']
+        assert mapped['Approved Draft IDs'] == draft_id
+        assert mapped['Decision Maker'] is None
+        assert mapped['Decision At'] is None
     finally:
         workbook.close()
 

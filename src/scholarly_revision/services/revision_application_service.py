@@ -218,6 +218,7 @@ def apply_approved_revision_texts(
         output_version=allocation.output_version,
         document_verification_status='VERIFIED',
         blocked_change_count=blocked,
+        comment_approvals=comment_bundle.records,
     )
 
     report = {

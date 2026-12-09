@@ -27,6 +27,13 @@ references, verified locations, and unresolved limitations. The
 `author_response` field remains blank. Deterministic code never invents the
 scientific response.
 
+After applying revisions, the workbook keeps the preapplication decision and
+approved draft IDs from the validated per-comment approval packet. The
+response-map rebuild does not carry over the preapplication decision maker or
+timestamp into the release-bound workbook. Those details remain in the private
+approval record. This is not a guarantee that other workbook content is
+anonymous; review the exact package before sharing.
+
 An author or authorized drafting process completes the structured JSON. Import
 is strict: unknown or duplicated comments, changed comment text, unlogged
 changes, missing evidence, missing references, and unapproved declines are
