@@ -12,7 +12,7 @@ from scholarly_revision.models.agent_context import AgentContextManifest
 from scholarly_revision.services.agent_context_service import validate_memory_context
 from scholarly_revision.services.agent_dependencies import validate_prerequisite_snapshot
 from scholarly_revision.models.agent_run import AgentAuthorDecision, AgentRun, AgentRunStatus
-from scholarly_revision.models.agent_task import AgentTask
+from scholarly_revision.models.agent_task import AgentTask, AgentTaskStatus, AgentTaskType
 from scholarly_revision.services.agent_run_registry import AgentRunRegistry
 
 
@@ -85,7 +85,8 @@ def validate_current_run_context(registry: AgentRunRegistry, task: AgentTask, ru
 
 def validated_output_snapshot(registry: AgentRunRegistry, task: AgentTask, run: AgentRun,
                               *, require_approval: bool = False,
-                              require_current_context: bool = True) -> ValidatedOutputSnapshot:
+                              require_current_context: bool = True,
+                              recovering_partial_gap: bool = False) -> ValidatedOutputSnapshot:
     if (task.active_run_id != run.run_id or run.task_id != task.task_id
             or run.project_id != task.project_id or run.validation_passed is not True):
         raise ValueError('agent run identity or validation is inconsistent')
@@ -98,8 +99,16 @@ def validated_output_snapshot(registry: AgentRunRegistry, task: AgentTask, run: 
             or report.get('valid') is not True or report.get('normalized_output') != data):
         raise ValueError('validated output or validation report changed; new review required')
     snapshot = ValidatedOutputSnapshot(data, output_hash, report_hash)
+    if recovering_partial_gap and not (
+        require_approval and require_current_context
+        and task.task_type is AgentTaskType.GAP_ANALYSIS
+        and task.status is AgentTaskStatus.APPROVED
+        and run.status is AgentRunStatus.IMPORTED
+    ):
+        raise PermissionError('partial gap recovery requires exact split import status')
     if require_approval:
-        if (run.status is not AgentRunStatus.APPROVED
+        expected_status = AgentRunStatus.IMPORTED if recovering_partial_gap else AgentRunStatus.APPROVED
+        if (run.status is not expected_status
                 or run.author_decision is not AgentAuthorDecision.APPROVE_IMPORT
                 or not run.author_decision_by or not run.author_decision_at
                 or run.approved_output_fingerprint != snapshot.fingerprint):

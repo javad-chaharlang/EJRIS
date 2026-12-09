@@ -1,6 +1,7 @@
 '''Import only validated, explicitly approved Agent output through governed workflows.'''
 from __future__ import annotations
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from scholarly_revision.models.agent_run import AgentAuthorDecision, AgentRunStatus
@@ -41,6 +42,8 @@ class AgentAssistedWorkflow:
         if task.status is not AgentTaskStatus.APPROVED or not task.active_run_id:
             raise PermissionError('Agent output requires explicit APPROVE_IMPORT before import')
         run = self.registry.load_run(task.active_run_id)
+        if run.status is AgentRunStatus.IMPORTED and task.task_type is AgentTaskType.GAP_ANALYSIS:
+            return self._recover_partial_gap_status(task, run, actor)
         if (
             run.status is not AgentRunStatus.APPROVED
             or run.author_decision is not AgentAuthorDecision.APPROVE_IMPORT
@@ -94,11 +97,35 @@ class AgentAssistedWorkflow:
         self._event('AGENT_INTERPRETATIONS_IMPORTED', actor, task, len(incoming))
         return False, len(incoming), 'Approved interpretations imported; manuscript unchanged.'
 
-    def _gap_retry_or_stage(self, task, run, snapshot, actor):
+    def _recover_partial_gap_status(self, task, run, actor):
+        snapshot = validated_output_snapshot(
+            self.registry, task, run, require_approval=True, recovering_partial_gap=True,
+        )
+        events = self.state.timeline()
+        count = self._checked_gap_staging(task, run, snapshot, actor, events)
+        if count is None or any(
+            event.event_type == 'AGENT_OUTPUT_IMPORTED'
+            and event.details.get('task_id') == task.task_id
+            and event.details.get('run_id') == run.run_id
+            for event in events
+        ):
+            raise ValueError('split import status requires exact staging and no completion audit')
+        updated = task.model_copy(update={'status': AgentTaskStatus.IMPORTED,
+                                          'updated_at': datetime.now(UTC)})
+        self.registry.save_task_if_unchanged(task, updated)
+        self.state.record_event(
+            event_type='AGENT_OUTPUT_IMPORTED', action='import_agent_output', actor=actor,
+            details={'task_id': task.task_id, 'task_type': task.task_type.value,
+                     'task_status': updated.status.value, 'run_id': run.run_id,
+                     'recovered_split_status': True},
+        )
+        return AgentImportResult(task.task_id, task.task_type.value, True, True, count,
+                                 'Existing exact partial gap staging verified; task status recovered.')
+
+    def _checked_gap_staging(self, task, run, snapshot, actor, events):
         path = self.root / 'working' / 'agent_gap_analysis_staging.json'
-        receipt_key = {'run_id': run.run_id, 'review_fingerprint': snapshot.fingerprint}
         staged = [
-            event for event in self.state.timeline()
+            event for event in events
             if event.event_type == 'AGENT_GAP_OUTPUT_IMPORTED'
             and event.details.get('task_id') == task.task_id
             and event.details.get('run_id') == run.run_id
@@ -115,7 +142,15 @@ class AgentAssistedWorkflow:
                     or receipt.details.get('record_count') != count
                     or receipt.details.get('staging_sha256') != scoped_artifact_sha256(self.root, path)):
                 raise ValueError('partial gap staging or its receipt changed; manual review required')
+            return count
+        return None
+
+    def _gap_retry_or_stage(self, task, run, snapshot, actor):
+        count = self._checked_gap_staging(task, run, snapshot, actor, self.state.timeline())
+        if count is not None:
             return True, count, 'Existing exact partial gap staging verified; import status completed.'
+        path = self.root / 'working' / 'agent_gap_analysis_staging.json'
+        receipt_key = {'run_id': run.run_id, 'review_fingerprint': snapshot.fingerprint}
         return self._gap(task, snapshot.data, actor, path, receipt_key)
 
     def _gap(self, task, output, actor, path, receipt_key):

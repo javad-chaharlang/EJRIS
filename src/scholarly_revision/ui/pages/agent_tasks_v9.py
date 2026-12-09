@@ -465,7 +465,12 @@ def render(orchestrator, project_root, actor) -> None:
             validated = run_dir / 'validated_output.json'
             output_snapshot = None
             output_confirmed = False
-            if task.status in {AgentTaskStatus.AUTHOR_REVIEW, AgentTaskStatus.APPROVED}:
+            split_gap_status = (
+                task.task_type is AgentTaskType.GAP_ANALYSIS
+                and task.status is AgentTaskStatus.APPROVED
+                and run.status is AgentRunStatus.IMPORTED
+            )
+            if task.status in {AgentTaskStatus.AUTHOR_REVIEW, AgentTaskStatus.APPROVED} and not split_gap_status:
                 try:
                     output_snapshot = validated_output_snapshot(local_registry, task, run,
                         require_approval=task.status is AgentTaskStatus.APPROVED)
@@ -523,8 +528,10 @@ def render(orchestrator, project_root, actor) -> None:
                     )
                     st.rerun(scope='fragment')
                 if st.button(
-                    'Import approved output', icon=':material/download_done:',
-                    disabled=task.status is not AgentTaskStatus.APPROVED or output_snapshot is None or not actor.strip(),
+                    'Resume interrupted import' if split_gap_status else 'Import approved output',
+                    icon=':material/download_done:',
+                    disabled=(task.status is not AgentTaskStatus.APPROVED or not actor.strip()
+                              or (output_snapshot is None and not split_gap_status)),
                     key=f'import_output_{task_id}',
                 ):
                     try:

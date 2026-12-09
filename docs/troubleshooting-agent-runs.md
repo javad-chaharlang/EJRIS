@@ -68,6 +68,12 @@ interrupted before the import status changed, the same actor may explicitly
 retry the same approved run. EJRIS verifies the approval receipt, current source
 context, and exact staged bytes, then finishes the import status without
 replaying the staging write. If the staging file changed, review the project
-before proceeding rather than rewriting the staged file. This does not cover
-an interruption before the staging audit event, full gap import, or an
-interruption after the first import status write.
+before proceeding rather than rewriting the staged file.
+
+If the partial import has already saved the run as imported but the task
+is still approved, Agent Monitor offers **Resume interrupted import**.
+The same actor must retry; EJRIS verifies the exact staging receipt,
+approval and current source, and updates the task without rewriting the
+imported run or staged bytes. This does not recover full gap imports,
+interruptions before the staging audit, or interruptions after writing
+both statuses but before the completion audit.

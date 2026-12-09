@@ -915,13 +915,14 @@ def test_stale_agent_context_blocks_output_without_mutation(project, when, damag
     assert not (project / 'working' / 'agent_gap_analysis_staging.json').exists()
 
 
+@pytest.mark.parametrize('interruption', ['before_status', 'between_status_writes'])
 @pytest.mark.parametrize('retry', ['exact', 'other_actor', 'changed_stage', 'stale_source'])
-def test_retry_partial_gap_after_staging_before_import_status(project, monkeypatch, retry):
-    from scholarly_revision.models.agent_run import AgentAuthorDecision
+def test_retry_partial_gap_after_staging(project, monkeypatch, retry, interruption):
+    from scholarly_revision.models.agent_run import AgentAuthorDecision, AgentRunStatus
     from scholarly_revision.services.project_state_service import ProjectStateService
     from scholarly_revision.workflows.agent_assisted_workflow import AgentAssistedWorkflow
 
-    service, task, _ = _validated_gap_output(project)
+    service, task, run = _validated_gap_output(project)
     actor = 'Synthetic Author'
     service.decide_output(task.task_id, AgentAuthorDecision.APPROVE_IMPORT, actor=actor)
 
@@ -934,12 +935,20 @@ def test_retry_partial_gap_after_staging_before_import_status(project, monkeypat
 
     workspace = OrchestratorService(project.parent)
     first = AgentAssistedWorkflow(project, workspace)
-    monkeypatch.setattr(first.tasks, 'mark_imported', interrupt)
+    if interruption == 'between_status_writes':
+        monkeypatch.setattr(first.tasks.registry, 'save_task', interrupt)
+    else:
+        monkeypatch.setattr(first.tasks, 'mark_imported', interrupt)
     with pytest.raises(OSError, match='synthetic interruption'):
         first.import_approved_output(task.task_id, actor=actor)
     assert service.registry.load_task(task.task_id).status is AgentTaskStatus.APPROVED
     stage = project / 'working' / 'agent_gap_analysis_staging.json'
     assert len(gap_events()) == 1
+    recorded = service.registry.run_dir(run.run_id) / 'run_manifest.json'
+    prior_run = recorded.read_bytes()
+    expected_status = (AgentRunStatus.IMPORTED if interruption == 'between_status_writes'
+                       else AgentRunStatus.APPROVED)
+    assert service.registry.load_run(run.run_id).status is expected_status
 
     fresh = AgentAssistedWorkflow(project, workspace)
     if retry == 'changed_stage':
@@ -961,3 +970,11 @@ def test_retry_partial_gap_after_staging_before_import_status(project, monkeypat
         assert service.registry.load_task(task.task_id).status is AgentTaskStatus.APPROVED
     assert stage.read_bytes() == before
     assert len(gap_events()) == 1
+    if interruption == 'between_status_writes':
+        assert recorded.read_bytes() == prior_run
+    if retry == 'exact':
+        with pytest.raises(PermissionError, match='explicit APPROVE_IMPORT'):
+            fresh.import_approved_output(task.task_id, actor=actor)
+    finished = [e for e in ProjectStateService(project).timeline()
+                if e.event_type == 'AGENT_OUTPUT_IMPORTED']
+    assert len(finished) == (1 if retry == 'exact' else 0)
