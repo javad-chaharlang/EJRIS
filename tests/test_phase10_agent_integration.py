@@ -879,3 +879,37 @@ def test_legacy_unbound_validated_output_requires_new_run(project):
     service.registry.save_run(run.model_copy(update={'validated_output_sha256': None}))
     with pytest.raises(ValueError, match='fingerprint missing'):
         service.decide_output(task.task_id, AgentAuthorDecision.APPROVE_IMPORT, actor='Synthetic Author')
+
+
+@pytest.mark.parametrize('when', ['before_approval', 'after_approval'])
+@pytest.mark.parametrize('damage', ['source', 'queued_context', 'missing_context', 'current_context'])
+def test_stale_agent_context_blocks_output_without_mutation(project, when, damage):
+    from scholarly_revision.models.agent_run import AgentAuthorDecision
+    from scholarly_revision.workflows.agent_assisted_workflow import AgentAssistedWorkflow
+    service, task, run = _validated_gap_output(project)
+    if when == 'after_approval':
+        service.decide_output(task.task_id, AgentAuthorDecision.APPROVE_IMPORT,
+                              actor='Synthetic Author')
+    directory = service.registry.run_dir(run.run_id)
+    if damage == 'source':
+        path = project / 'working' / 'reviewer_comments.json'
+    elif damage == 'current_context':
+        path = service.registry.tasks_dir / f'{task.task_id}.context.json'
+    else:
+        path = directory / 'context_manifest.json'
+    if damage == 'missing_context':
+        path.unlink()
+    else:
+        path.write_bytes(path.read_bytes() + b' ')
+    tracked = [service.registry.task_path(task.task_id), directory / 'run_manifest.json',
+               directory / 'author_decision.json']
+    before = {p: p.read_bytes() for p in tracked}
+    with pytest.raises(ValueError, match='agent context source changed|agent context hash changed|artifact missing'):
+        if when == 'before_approval':
+            service.decide_output(task.task_id, AgentAuthorDecision.APPROVE_IMPORT,
+                                  actor='Synthetic Author')
+        else:
+            AgentAssistedWorkflow(project, OrchestratorService(project.parent)).import_approved_output(
+                task.task_id, actor='Synthetic Author')
+    assert {p: p.read_bytes() for p in tracked} == before
+    assert not (project / 'working' / 'agent_gap_analysis_staging.json').exists()

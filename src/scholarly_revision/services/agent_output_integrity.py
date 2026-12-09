@@ -4,9 +4,13 @@ from __future__ import annotations
 import hashlib
 import json
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any
 
+from scholarly_revision.domain_registration import validate_domain_snapshot
+from scholarly_revision.models.agent_context import AgentContextManifest
+from scholarly_revision.services.agent_context_service import validate_memory_context
+from scholarly_revision.services.agent_dependencies import validate_prerequisite_snapshot
 from scholarly_revision.models.agent_run import AgentAuthorDecision, AgentRun, AgentRunStatus
 from scholarly_revision.models.agent_task import AgentTask
 from scholarly_revision.services.agent_run_registry import AgentRunRegistry
@@ -25,8 +29,9 @@ class ValidatedOutputSnapshot:
         ).hexdigest()
 
 
-def _read_object(root: Path, path: Path) -> tuple[dict, str]:
-    if not path.is_relative_to(root) or not path.resolve().is_relative_to(root):
+def _read_bytes(root: Path, path: Path) -> bytes:
+    if (not path.is_relative_to(root) or '..' in path.relative_to(root).parts
+            or not path.resolve().is_relative_to(root)):
         raise ValueError('agent output artifact outside project')
     current = root
     for part in path.relative_to(root).parts:
@@ -35,15 +40,48 @@ def _read_object(root: Path, path: Path) -> tuple[dict, str]:
             raise ValueError('agent output artifact is a symbolic link')
     if not path.is_file():
         raise ValueError('agent output artifact missing')
-    raw = path.read_bytes()
+    return path.read_bytes()
+
+
+def _read_object(root: Path, path: Path) -> tuple[dict, str]:
+    raw = _read_bytes(root, path)
     obj = json.loads(raw)
     if not isinstance(obj, dict):
         raise ValueError('agent output artifact must be a JSON object')
     return obj, hashlib.sha256(raw).hexdigest()
 
 
+def validate_current_run_context(registry: AgentRunRegistry, task: AgentTask, run: AgentRun) -> None:
+    """Fail closed if approved source context is no longer current."""
+    expected = task.context_manifest_sha256
+    if not expected or run.context_manifest_sha256 != expected:
+        raise ValueError('approved agent context hash changed; prepare a new run')
+    context_path = registry.tasks_dir / f'{task.task_id}.context.json'
+    queued_path = registry.run_dir(run.run_id) / 'context_manifest.json'
+    current_bytes = _read_bytes(registry.root, context_path)
+    queued_bytes = _read_bytes(registry.root, queued_path)
+    if any(hashlib.sha256(raw).hexdigest() != expected for raw in (current_bytes, queued_bytes)):
+        raise ValueError('approved agent context hash changed; prepare a new run')
+    context = AgentContextManifest.model_validate_json(queued_bytes)
+    if (context.task_id != task.task_id or context.project_id != task.project_id
+            or context.context_policy.value != task.context_policy):
+        raise ValueError('approved agent context identity or policy changed')
+    validate_domain_snapshot(context.transmitted_payload)
+    validate_memory_context(registry.root, context.transmitted_payload)
+    validate_prerequisite_snapshot(registry, task, context.prerequisite_runs)
+    for relative, digest in context.input_file_hashes.items():
+        path = Path(relative)
+        if (not relative or path.is_absolute() or PureWindowsPath(relative).drive
+                or '\\' in relative or '..' in path.parts):
+            raise ValueError('invalid agent context source path')
+        raw = _read_bytes(registry.root, registry.root / path)
+        if hashlib.sha256(raw).hexdigest() != digest:
+            raise ValueError('agent context source changed; prepare and approve a new run')
+
+
 def validated_output_snapshot(registry: AgentRunRegistry, task: AgentTask, run: AgentRun,
-                              *, require_approval: bool = False) -> ValidatedOutputSnapshot:
+                              *, require_approval: bool = False,
+                              require_current_context: bool = True) -> ValidatedOutputSnapshot:
     if (task.active_run_id != run.run_id or run.task_id != task.task_id
             or run.project_id != task.project_id or run.validation_passed is not True):
         raise ValueError('agent run identity or validation is inconsistent')
@@ -69,4 +107,6 @@ def validated_output_snapshot(registry: AgentRunRegistry, task: AgentTask, run: 
                 or decision.get('approval_inferred') is not False
                 or decision.get('output_fingerprint') != snapshot.fingerprint):
             raise PermissionError('agent output decision receipt is inconsistent')
+    if require_current_context:
+        validate_current_run_context(registry, task, run)
     return snapshot

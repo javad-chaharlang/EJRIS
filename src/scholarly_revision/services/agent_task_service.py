@@ -455,7 +455,10 @@ class AgentTaskService:
         run = self.registry.load_run(task.active_run_id)
         if run.author_decision is not AgentAuthorDecision.APPROVE_IMPORT:
             raise PermissionError('author import approval is missing')
-        validated_output_snapshot(self.registry, task, run, require_approval=True)
+        # Handlers may legitimately update context source registries during import.
+        # Currency is checked before handler invocation, not after its writes.
+        validated_output_snapshot(self.registry, task, run, require_approval=True,
+                                  require_current_context=False)
         now = datetime.now(UTC)
         updated_run = run.model_copy(update={'status': AgentRunStatus.IMPORTED, 'updated_at': now})
         updated_task = task.model_copy(update={'status': AgentTaskStatus.IMPORTED, 'updated_at': now})
