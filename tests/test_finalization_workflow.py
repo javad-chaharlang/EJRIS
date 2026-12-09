@@ -309,3 +309,69 @@ def test_failed_final_consistency_does_not_replace_existing_approval(tmp_path):
     assert {p: p.read_bytes() for p in (root / 'audit').glob('*.json')} == snapshot
     assert states.load().state is ProjectState.READY_FOR_RELEASE
     assert not (root / 'Submission_Package' / 'release_v001').exists()
+
+
+def test_explicit_visual_reopen_preserves_old_receipt_and_output_bytes(tmp_path):
+    from scholarly_revision.models.project_state import ProjectState
+
+    root, states, service = _setup_local_release_retry(tmp_path)
+    final = root / 'audit' / 'final_release_approval.json'
+    final.unlink()
+    reviewed = root / 'audit' / 'manual_visual_qa_decisions.json'
+    original = reviewed.read_bytes()
+    workbook = root / 'outputs' / 'Revision_Master.xlsx'
+    workbook.write_bytes(workbook.read_bytes() + b' ')
+    snapshot = {p: p.read_bytes() for p in (root / 'outputs').iterdir() if p.is_file()}
+    before = states.timeline()
+    assert not service.available_actions(root)['record_visual_qa']
+    assert service.available_actions(root)['reopen_visual_qa']
+    with pytest.raises(ValueError, match='named audit actor'):
+        service.reopen_visual_qa(root, actor=' ')
+    assert not (root / 'audit' / 'manual_visual_qa_history').exists()
+
+    record = service.reopen_visual_qa(root, actor='Synthetic UI actor')
+    assert record.state is ProjectState.VISUAL_QA
+    assert service.registry.get(root.name).state is ProjectState.VISUAL_QA
+    hashes = root / 'audit' / 'manual_visual_qa_history'
+    assert (hashes / f'{sha256_file(reviewed)}.json').read_bytes() == original == reviewed.read_bytes()
+    assert all(p.read_bytes() == saved for p, saved in snapshot.items())
+    assert not final.exists() and not (root / 'Submission_Package' / 'release_v001').exists()
+    assert states.timeline()[:-1] == before
+    assert states.timeline()[-1].action == 'reopen_visual_qa'
+    assert states.timeline()[-1].details['changed_artifact_count'] == 1
+    allowed = service.available_actions(root)
+    assert allowed['record_visual_qa'] and not allowed['final_release']
+    with pytest.raises(ValueError, match='invalid while project state is VISUAL_QA'):
+        service.reopen_visual_qa(root, actor='Synthetic UI actor')
+
+
+@pytest.mark.parametrize('case', ['fresh', 'missing', 'invalid', 'rejected', 'final-receipt', 'package'])
+def test_visual_reopen_refuses_without_exact_stale_unreleased_scope(tmp_path, case):
+    from scholarly_revision.models.project_state import ProjectState
+
+    root, states, service = _setup_local_release_retry(tmp_path)
+    final = root / 'audit' / 'final_release_approval.json'
+    if case != 'final-receipt':
+        final.unlink()
+    if case != 'fresh':
+        workbook = root / 'outputs' / 'Revision_Master.xlsx'
+        workbook.write_bytes(workbook.read_bytes() + b' ')
+    reviewed = root / 'audit' / 'manual_visual_qa_decisions.json'
+    if case == 'missing':
+        reviewed.unlink()
+    if case == 'invalid':
+        reviewed.write_bytes(b'{}')
+    if case == 'rejected':
+        import json
+        record = json.loads(reviewed.read_bytes())
+        record['decisions'][0]['decision'] = 'REJECTED'
+        reviewed.write_text(json.dumps(record), encoding='utf-8')
+    if case == 'package':
+        (root / 'Submission_Package' / 'release_v001').mkdir(parents=True)
+    before = states.timeline()
+    assert not service.available_actions(root)['reopen_visual_qa']
+    with pytest.raises(ValueError, match='exact stale visual review'):
+        service.reopen_visual_qa(root, actor='Synthetic UI actor')
+    assert states.load().state is ProjectState.READY_FOR_RELEASE
+    assert states.timeline() == before
+    assert not (root / 'audit' / 'manual_visual_qa_history').exists()

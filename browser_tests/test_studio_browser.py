@@ -605,5 +605,18 @@ def test_browser_final_release_rejects_stale_visual_review_without_receipt(tmp_p
             assert artifact.read_bytes() == changed
             assert states.timeline_path.read_bytes() == audit_before
             assert states.load().state is ProjectState.READY_FOR_RELEASE
+            review = root / 'audit' / 'manual_visual_qa_decisions.json'
+            old_review = review.read_bytes()
+            page.get_by_role('button', name='Return to Visual QA', exact=True).click()
+            page.get_by_role('button', name='Complete Visual QA', exact=True).click()
+            expect(page.get_by_role('button', name='Download Revision_Master.xlsx', exact=True)).to_be_visible()
+            expect(page.get_by_role('checkbox', name=re.compile('I personally inspected'))).not_to_be_checked()
+            expect(submit).to_have_count(0)
+            assert states.load().state is ProjectState.VISUAL_QA
+            assert review.read_bytes() == old_review
+            archived, = (root / 'audit' / 'manual_visual_qa_history').glob('*.json')
+            assert archived.read_bytes() == old_review
+            assert not (root / 'audit' / 'final_release_approval.json').exists()
+            assert artifact.read_bytes() == changed
         finally:
             browser.close()

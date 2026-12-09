@@ -36,6 +36,7 @@ from scholarly_revision.services.final_release_service import current_final_rele
 from scholarly_revision.services.gap_analysis_service import read_json, write_json
 from scholarly_revision.services.manual_visual_qa_service import (
     evaluate_manual_visual_qa, import_manual_visual_qa_decisions, prepare_manual_visual_qa_template,
+    preserve_visual_review_receipt, stale_approved_visual_review,
 )
 from scholarly_revision.services.project_registry import ProjectRegistry
 from scholarly_revision.services.project_state_service import ProjectStateService
@@ -115,6 +116,7 @@ ACTION_STATES: dict[str, set[ProjectState]] = {
     'verify_response': {ProjectState.RESPONSE_PREPARATION},
     'prepare_visual_qa': {ProjectState.VISUAL_QA},
     'record_visual_qa': {ProjectState.VISUAL_QA, ProjectState.BLOCKED},
+    'reopen_visual_qa': {ProjectState.READY_FOR_RELEASE},
     'final_release': {ProjectState.READY_FOR_RELEASE},
 }
 
@@ -319,6 +321,8 @@ class OrchestratorService:
             actions['record_visual_qa'] &= (
                 record.blocked_from is ProjectState.VISUAL_QA
             )
+        if actions['reopen_visual_qa']:
+            actions['reopen_visual_qa'] = self._reopen_visual_review_snapshot(root) is not None
         actions['recover_release_status'] = (
             state is ProjectState.RELEASED and self._release_status_needs_recovery(root)
         )
@@ -712,6 +716,49 @@ class OrchestratorService:
             event_type='VISUAL_QA_TEMPLATE_PREPARED', action='prepare_visual_qa', actor=actor,
         )
         return path
+
+    def _reopen_visual_review_snapshot(self, root: Path) -> tuple[bytes, tuple[str, ...]] | None:
+        final = root / 'audit' / 'final_release_approval.json'
+        packages = root / 'Submission_Package'
+        if final.exists() or final.is_symlink() or packages.is_symlink():
+            return None
+        try:
+            if packages.exists() and (not packages.is_dir() or any(packages.iterdir())):
+                return None
+            states = ProjectStateService(root)
+            state = states.load()
+            entry = self.registry.get(state.project_id)
+            if (state.state is not ProjectState.READY_FOR_RELEASE or entry.archived
+                    or Path(entry.project_root) != root or entry.state is not state.state):
+                return None
+            timeline = states.timeline()
+            if (len(timeline) != state.sequence + 1 or timeline[-1].to_state is not state.state
+                    or any(event.sequence != i or event.project_id != state.project_id
+                           or event.event_type == 'FINAL_APPROVAL_RECORDED'
+                           or event.to_state is ProjectState.RELEASED
+                           for i, event in enumerate(timeline))):
+                return None
+            return stale_approved_visual_review(root)
+        except (OSError, ValueError, KeyError):
+            return None
+
+    def reopen_visual_qa(self, project_root: str | Path, *, actor: str) -> ProjectStateRecord:
+        """Return to unsigned inspection without granting or replacing approval."""
+        root, states = self._require(project_root, 'reopen_visual_qa')
+        actor = actor.strip()
+        if not actor:
+            raise ValueError('reopening visual QA requires a named audit actor')
+        snapshot = self._reopen_visual_review_snapshot(root)
+        if snapshot is None:
+            raise ValueError('reopening requires an exact stale visual review and no prior final release')
+        receipt, changed = snapshot
+        digest = preserve_visual_review_receipt(root, receipt)
+        if self._reopen_visual_review_snapshot(root) != snapshot:
+            raise ValueError('visual review changed during reopen; inspect the current project again')
+        return self._sync(states.transition(
+            ProjectState.VISUAL_QA, action='reopen_visual_qa', actor=actor,
+            details={'previous_visual_review_sha256': digest, 'changed_artifact_count': len(changed)},
+        ))
 
     def record_visual_qa(
         self, project_root: str | Path, decisions: str | Path | dict[str, Any],

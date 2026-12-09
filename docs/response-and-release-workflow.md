@@ -154,6 +154,12 @@ hashes or approvals for changed files no longer permit packaging. The author
 must inspect changed deliverables and record fresh approval in Final Release.
 A stale visual review or refused consistency preflight does not create or
 replace a final approval receipt, or write reports claiming that approval.
+If the previous Visual QA receipt is complete but one of the reviewed files
+changed, an unreleased project can use **Return to Visual QA** in Final
+Release. A named audit actor is required. This keeps the prior receipt in
+local audit history, leaves the deliverables untouched, and requires a fresh
+visual review. The option is unavailable if an earlier final release receipt
+or package exists; do not use it as a release-recovery shortcut.
 The package includes only the reviewed `Scientific_QA_Report.xlsx` as
 `Final_QA_Report.xlsx`; alternate operator files cannot substitute for it.
 Packaging rechecks the approved hashes against the copied bytes and removes

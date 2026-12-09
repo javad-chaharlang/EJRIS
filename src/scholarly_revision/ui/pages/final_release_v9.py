@@ -29,6 +29,17 @@ def render(orchestrator, project_root, actor) -> None:
     recovering = allowed.get('recover_release_status', False)
     if recovering:
         st.info(t('release_status_recovery_hint', st.session_state))
+    if allowed.get('reopen_visual_qa'):
+        banner('warning', t('release_stale_visual_hint', st.session_state))
+        if st.button(t('release_reopen_visual_button', st.session_state)):
+            if not actor.strip():
+                st.error(t('release_actor_required', st.session_state))
+            else:
+                try:
+                    orchestrator.reopen_visual_qa(root, actor=actor)
+                    st.rerun()
+                except Exception as exc:
+                    st.error(redact_exception(exc))
     expected = f'RELEASE {project_id}'
     with st.form(f'release_v9_{project_id}', border=True):
         release_name = st.text_input('Immutable release name', value='release_v001')
