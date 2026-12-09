@@ -53,90 +53,9 @@ class AgentRun(BaseModel):
     structured_mode: str = Field(min_length=1)
     exit_code: int | None = None
     validation_passed: bool | None = None
-    validated_output_sha256: str | None = Field(default=None, pattern=r'^[0-9a-f]{64}
-    validation_error_codes: list[str] = Field(default_factory=list)
-    author_decision: AgentAuthorDecision | None = None
-    author_decision_by: str | None = None
-    author_decision_at: datetime | None = None
-    cancellation_requested_at: datetime | None = None
-    failure_code: str | None = None
-    failure_message: str | None = None
-    artifact_paths: dict[str, str] = Field(default_factory=dict)
-
-    @model_validator(mode='after')
-    def validate_timing_and_decision(self) -> 'AgentRun':
-        if self.updated_at < self.created_at:
-            raise ValueError('updated_at cannot precede created_at')
-        if self.completed_at and not self.started_at:
-            raise ValueError('completed_at requires started_at')
-        if self.completed_at and self.completed_at < self.started_at:
-            raise ValueError('completed_at cannot precede started_at')
-        if self.author_decision and (
-            not self.author_decision_by or self.author_decision_at is None
-        ):
-            raise ValueError('author decision requires decision maker and timestamp')
-        if self.status is AgentRunStatus.IMPORTED and (
-            self.author_decision is not AgentAuthorDecision.APPROVE_IMPORT
-        ):
-            raise ValueError('IMPORTED runs require APPROVE_IMPORT')
-        return self
-)
-    validation_report_sha256: str | None = Field(default=None, pattern=r'^[0-9a-f]{64}
-    validation_error_codes: list[str] = Field(default_factory=list)
-    author_decision: AgentAuthorDecision | None = None
-    author_decision_by: str | None = None
-    author_decision_at: datetime | None = None
-    cancellation_requested_at: datetime | None = None
-    failure_code: str | None = None
-    failure_message: str | None = None
-    artifact_paths: dict[str, str] = Field(default_factory=dict)
-
-    @model_validator(mode='after')
-    def validate_timing_and_decision(self) -> 'AgentRun':
-        if self.updated_at < self.created_at:
-            raise ValueError('updated_at cannot precede created_at')
-        if self.completed_at and not self.started_at:
-            raise ValueError('completed_at requires started_at')
-        if self.completed_at and self.completed_at < self.started_at:
-            raise ValueError('completed_at cannot precede started_at')
-        if self.author_decision and (
-            not self.author_decision_by or self.author_decision_at is None
-        ):
-            raise ValueError('author decision requires decision maker and timestamp')
-        if self.status is AgentRunStatus.IMPORTED and (
-            self.author_decision is not AgentAuthorDecision.APPROVE_IMPORT
-        ):
-            raise ValueError('IMPORTED runs require APPROVE_IMPORT')
-        return self
-)
-    approved_output_fingerprint: str | None = Field(default=None, pattern=r'^[0-9a-f]{64}
-    validation_error_codes: list[str] = Field(default_factory=list)
-    author_decision: AgentAuthorDecision | None = None
-    author_decision_by: str | None = None
-    author_decision_at: datetime | None = None
-    cancellation_requested_at: datetime | None = None
-    failure_code: str | None = None
-    failure_message: str | None = None
-    artifact_paths: dict[str, str] = Field(default_factory=dict)
-
-    @model_validator(mode='after')
-    def validate_timing_and_decision(self) -> 'AgentRun':
-        if self.updated_at < self.created_at:
-            raise ValueError('updated_at cannot precede created_at')
-        if self.completed_at and not self.started_at:
-            raise ValueError('completed_at requires started_at')
-        if self.completed_at and self.completed_at < self.started_at:
-            raise ValueError('completed_at cannot precede started_at')
-        if self.author_decision and (
-            not self.author_decision_by or self.author_decision_at is None
-        ):
-            raise ValueError('author decision requires decision maker and timestamp')
-        if self.status is AgentRunStatus.IMPORTED and (
-            self.author_decision is not AgentAuthorDecision.APPROVE_IMPORT
-        ):
-            raise ValueError('IMPORTED runs require APPROVE_IMPORT')
-        return self
-)
+    validated_output_sha256: str | None = Field(default=None, pattern=r'^[0-9a-f]{64}$')
+    validation_report_sha256: str | None = Field(default=None, pattern=r'^[0-9a-f]{64}$')
+    approved_output_fingerprint: str | None = Field(default=None, pattern=r'^[0-9a-f]{64}$')
     validation_error_codes: list[str] = Field(default_factory=list)
     author_decision: AgentAuthorDecision | None = None
     author_decision_by: str | None = None

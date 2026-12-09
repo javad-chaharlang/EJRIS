@@ -836,7 +836,7 @@ def test_tampered_output_never_enters_project(project, name, when):
             service.decide_output(task.task_id, AgentAuthorDecision.APPROVE_IMPORT, actor='Synthetic Author')
     else:
         with pytest.raises(ValueError, match='output or validation report changed'):
-            AgentAssistedWorkflow(project).import_approved_output(task.task_id, actor='Synthetic Author')
+            AgentAssistedWorkflow(project, OrchestratorService(project.parent)).import_approved_output(task.task_id, actor='Synthetic Author')
         with pytest.raises(ValueError, match='output or validation report changed'):
             service.mark_imported(task.task_id, actor='Synthetic Author')
     assert service.registry.task_path(task.task_id).read_bytes() == before
@@ -857,7 +857,7 @@ def test_exact_output_review_and_import_receipt(project):
                                     actor='Synthetic Author', expected_output_fingerprint=snapshot.fingerprint)
     assert approved.approved_output_fingerprint == snapshot.fingerprint
     with pytest.raises(ValueError, match='named author'):
-        AgentAssistedWorkflow(project).import_approved_output(task.task_id, actor=' ')
+        AgentAssistedWorkflow(project, OrchestratorService(project.parent)).import_approved_output(task.task_id, actor=' ')
     assert not (project / 'working' / 'agent_gap_analysis_staging.json').exists()
     decision = service.registry.run_dir(run.run_id) / 'author_decision.json'
     original = decision.read_bytes()
@@ -865,10 +865,10 @@ def test_exact_output_review_and_import_receipt(project):
     changed['output_fingerprint'] = '0'*64
     decision.write_text(json.dumps(changed))
     with pytest.raises(PermissionError, match='receipt is inconsistent'):
-        AgentAssistedWorkflow(project).import_approved_output(task.task_id, actor='Synthetic Author')
+        AgentAssistedWorkflow(project, OrchestratorService(project.parent)).import_approved_output(task.task_id, actor='Synthetic Author')
     assert not (project / 'working' / 'agent_gap_analysis_staging.json').exists()
     decision.write_bytes(original)
-    result = AgentAssistedWorkflow(project).import_approved_output(task.task_id, actor='Synthetic Author')
+    result = AgentAssistedWorkflow(project, OrchestratorService(project.parent)).import_approved_output(task.task_id, actor='Synthetic Author')
     assert result.imported
     assert service.registry.load_task(task.task_id).status is AgentTaskStatus.IMPORTED
 
