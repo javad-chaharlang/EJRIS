@@ -20,9 +20,12 @@ flush. A failed write leaves an existing record intact, or a new record
 absent. This covers one JSON file at a time, not cross-artifact transactions
 or full power-loss durability.
 
-The native Windows CI wheel smoke checks a clean Python 3.12 installation,
-anonymous local intake and deterministic QA, guarded offline agent cases,
-and the installed Studio dashboard in Chromium. It needs no service
+The non-editable wheel smoke uses fresh anonymous DOCX inputs and follows
+the normal intake, plan approval, exact text and comment approval, verified
+application and deterministic QA workflow without pre-seeding project state.
+All named decisions are explicitly test-only and never a human sign-off.
+It stops before response preparation, visual inspection and release. The
+Windows job also opens the installed Studio dashboard in Chromium. It needs no service
 credentials and starts and stops only its own local test server. This check
 is not a certification of all Windows versions or live provider use.
 

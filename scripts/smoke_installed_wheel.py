@@ -3,6 +3,7 @@ import argparse
 import json
 import os
 import shutil
+from hashlib import sha256
 import socket
 import subprocess
 import sysconfig
@@ -173,6 +174,105 @@ def smoke_agent(project: Path) -> None:
     assert not (invalid_dir / 'provider_receipt.json').exists()
 
 
+FIXTURE_ACTOR = 'Synthetic CI Fixture Actor (not a human sign-off)'
+
+
+def assert_restricted(action, expected_state: str) -> None:
+    try:
+        action()
+    except ValueError as exc:
+        assert expected_state in str(exc), exc
+    else:
+        raise AssertionError(f'an unapproved action passed at {expected_state}')
+
+
+def run_fresh_manuscript_gate(project: Path, service: OrchestratorService, source: Path) -> None:
+    from scholarly_revision.services.comment_approval_service import review_record_fingerprint
+    from scholarly_revision.services.config_loader import load_project_manifest
+    from scholarly_revision.services.gap_analysis_service import read_json, write_json
+    from scholarly_revision.tools.docx_clean_copy import validate_text_equivalence
+
+    states = ProjectStateService(project)
+    if states.load().state is ProjectState.INTAKE_REVIEW:
+        service.complete_intake_review(project, actor=FIXTURE_ACTOR)
+    assert states.load().state is ProjectState.GAP_ANALYSIS_PENDING
+    manifest = load_project_manifest(project / 'config' / 'project_manifest.yaml')
+    archived_source = project / 'input' / manifest.input_files.manuscript
+    original_hash = sha256(source.read_bytes()).hexdigest()
+    assert sha256(archived_source.read_bytes()).hexdigest() == original_hash
+
+    prepared = service.prepare_gap_analysis(project, actor=FIXTURE_ACTOR)
+    assert prepared.comment_count == 1
+    working = project / 'working'
+    template = read_json(working / 'gap_analysis_template.json')
+    assessment, = template['assessments']
+    comment_id = assessment['comment_id']
+    assert 'Please clarify the terminology' in assessment['original_comment']
+    structure = read_json(working / 'manuscript_structure.json')
+    target, = [element for element in structure['elements']
+               if 'We discuss an adaptive method.' in element.get('text', '')]
+    assessment.update({
+        'coverage_status': 'NOT_ADDRESSED',
+        'interpretation': 'Synthetic reviewer asks for a terminology clarification only.',
+        'target_sections': ['Introduction'], 'author_decision_required': True,
+        'confidence': 0.8, 'manual_review_required': False,
+        'action_proposals': [{
+            'change_type': 'REWRITE', 'target_section': 'Introduction',
+            'target_object': target['element_id'],
+            'proposed_revision_summary': 'Explain the terminology without adding claims.',
+            'rationale': 'Clarity-only change in a synthetic introduction.',
+        }],
+    })
+    proposed = write_json(working / 'anonymous-proposed-analysis.json', template)
+    assert service.import_gap_analysis(project, proposed, actor=FIXTURE_ACTOR).action_count == 1
+    action, = read_json(working / 'revision_plan.json')['actions']
+    assert states.load().state is ProjectState.PLAN_APPROVAL
+    assert not service.available_actions(project)['prepare_revision_drafts']
+    assert_restricted(lambda: service.prepare_revision_drafts(project, actor=FIXTURE_ACTOR),
+                      'PLAN_APPROVAL')
+    service.record_plan_decision(
+        project, action_id=action['action_id'], decision='APPROVE',
+        decision_maker=FIXTURE_ACTOR, actor=FIXTURE_ACTOR,
+        author_note='Simulation only; no scientific or publication approval.',
+    )
+    assert states.load().state is ProjectState.REVISION_DRAFTING
+    service.prepare_revision_drafts(project, actor=FIXTURE_ACTOR)
+    draft_payload = read_json(working / 'revision_draft_template.json')
+    row, = draft_payload['drafts']
+    draft = row['draft']
+    new_text = 'Here, adaptive method means a change in procedure. No new results are asserted.'
+    draft.update({'proposed_text': new_text, 'draft_status': 'DRAFTED'})
+    draft_file = write_json(working / 'anonymous-proposed-drafts.json', draft_payload)
+    service.import_revision_drafts(project, draft_file, actor=FIXTURE_ACTOR)
+    assert states.load().state is ProjectState.TEXT_APPROVAL
+    assert not service.available_actions(project)['apply_revisions']
+    service.record_text_decision(
+        project, draft_id=draft['draft_id'], decision='APPROVE_TEXT',
+        decision_maker=FIXTURE_ACTOR, actor=FIXTURE_ACTOR,
+    )
+    service.prepare_comment_approval(project, actor=FIXTURE_ACTOR)
+    review, = read_json(working / 'comment_approval_working.json')['records']
+    assert review['comment_id'] == comment_id
+    assert not service.available_actions(project)['apply_revisions']
+    assert_restricted(lambda: service.apply_revisions(project, actor=FIXTURE_ACTOR), 'TEXT_APPROVAL')
+    service.record_comment_approval(
+        project, comment_id=comment_id,
+        proposed_response='The synthetic change clarifies the terminology in the introduction.',
+        decision='APPROVE_PACKAGE', decision_maker=FIXTURE_ACTOR, actor=FIXTURE_ACTOR,
+        approved_draft_ids=[draft['draft_id']],
+        expected_review_hash=review_record_fingerprint(review),
+    )
+    assert states.load().state is ProjectState.REVISION_APPLICATION
+    assert service.apply_revisions(project, actor=FIXTURE_ACTOR).applied_change_count == 1
+    assert states.load().state is ProjectState.SCIENTIFIC_QA
+    assert sha256(archived_source.read_bytes()).hexdigest() == original_hash
+    marked = project / 'outputs' / 'Revised_Manuscript_Highlighted.docx'
+    clean = project / 'outputs' / 'Revised_Manuscript_Clean.docx'
+    assert validate_text_equivalence(marked, clean)
+    assert new_text in [paragraph.text for paragraph in Document(clean).paragraphs]
+    assert not (project / 'audit' / 'final_release_approval.json').exists()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--browser', action='store_true', help='Also inspect the installed dashboard with Chromium.')
@@ -185,13 +285,13 @@ def main():
         root = Path(temporary)
         manuscript = root / 'anonymous.docx'
         doc = Document()
-        doc.add_heading('Anonymous fixture', level=1)
+        doc.add_heading('Introduction', level=1)
         doc.add_paragraph('We discuss an adaptive method. No new results are asserted.')
         doc.save(manuscript)
         review = root / 'review.docx'
         doc = Document()
         doc.add_heading('Reviewer 1', level=1)
-        doc.add_paragraph('Please clarify the terminology in the anonymous fixture.')
+        doc.add_paragraph('1. Please clarify the terminology in the anonymous fixture.')
         doc.save(review)
         workspace = root / 'workspace'
         service = OrchestratorService(workspace)
@@ -203,23 +303,13 @@ def main():
                 response_language='English', citation_style='numeric',
                 result_status='NOT_APPLICABLE', reviewer_file=review, manuscript_file=manuscript,
             ),
-            actor='Synthetic Author',
+            actor=FIXTURE_ACTOR,
         )
         project = Path(service.registry.get(created.project_id).project_root)
-        states = ProjectStateService(project)
-        if created.state is ProjectState.INTAKE_REVIEW:
-            service.complete_intake_review(project, actor='Synthetic Author')
-        # Stage only the intervening phase states. This proves installed intake/QA,
-        # not end-to-end author approval, manuscript mutation, or final release.
-        for stage in (
-            ProjectState.PLAN_APPROVAL, ProjectState.REVISION_DRAFTING,
-            ProjectState.TEXT_APPROVAL, ProjectState.REVISION_APPLICATION,
-            ProjectState.SCIENTIFIC_QA,
-        ):
-            states.transition(stage, action='wheel_smoke_fixture', actor='Synthetic Author')
-        for name in ('Revised_Manuscript_Highlighted.docx', 'Revised_Manuscript_Clean.docx'):
-            shutil.copyfile(manuscript, project / 'outputs' / name)
-        result = service.run_scientific_qa(project, actor='Synthetic Author')
+        run_fresh_manuscript_gate(project, service, manuscript)
+        result = service.run_scientific_qa(project, actor=FIXTURE_ACTOR)
+        assert ProjectStateService(project).load().state is ProjectState.RESPONSE_PREPARATION
+        assert not service.available_actions(project)['final_release']
         assert (project / 'audit' / 'scientific_qa_report.json').is_file()
         assert (project / 'outputs' / 'Scientific_QA_Report.xlsx').is_file()
         assert any(
@@ -228,7 +318,7 @@ def main():
         )
         smoke_agent(project)
         smoke_studio(workspace, browser=args.browser)
-    print('Installed EJRIS wheel: local synthetic intake, configured QA, governed offline agent checks, and Studio launch/stop passed.')
+    print('Installed EJRIS wheel: local synthetic intake, fresh synthetic plan/text/package decisions, verified revision, configured QA, governed offline agent checks, and Studio launch/stop passed.')
 
 
 if __name__ == '__main__':
