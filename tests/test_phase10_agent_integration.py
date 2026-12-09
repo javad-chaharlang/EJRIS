@@ -717,3 +717,42 @@ def test_retry_retains_dependencies(project):
     assert retry.prerequisite_task_ids == [task.task_id]
     with pytest.raises(ValueError, match='prerequisite not imported'):
         service.prepare_context(retry.task_id)
+
+
+
+@pytest.mark.parametrize('stage', ['prompt.txt', 'output_schema.json'])
+def test_failed_new_run_never_publishes_partial_run_and_can_retry(project, monkeypatch, stage):
+    import hashlib
+
+    from scholarly_revision.services import agent_run_registry as registry_module
+
+    service, task, _, _ = _prepared_gap(project)
+    actor = 'Synthetic Author'
+    service.transmission_decision(
+        task.task_id, TransmissionDecision.APPROVE_TRANSMISSION, actor=actor,
+    )
+    approval_path = service.registry.task_path(task.task_id)
+    approved = approval_path.read_bytes()
+    writes = registry_module._write_text if stage.endswith('.txt') else registry_module._atomic_json
+
+    def fail_before_manifest(path, value):
+        if path.name == stage:
+            raise OSError('synthetic staging interruption')
+        return writes(path, value)
+
+    with monkeypatch.context() as simulated:
+        simulated.setattr(registry_module, writes.__name__, fail_before_manifest)
+        with pytest.raises(OSError, match='synthetic staging interruption'):
+            service.queue(task.task_id, actor=actor)
+    assert approval_path.read_bytes() == approved
+    assert not service.registry.runs()
+    assert not list(service.registry.runs_dir.iterdir())
+    run = service.queue(task.task_id, actor=actor)
+    run_dir = service.registry.run_dir(run.run_id)
+    assert set(p.name for p in run_dir.iterdir()) == {
+        'task.json', 'context_manifest.json', 'prompt.txt', 'prompt_hash.txt',
+        'output_schema.json', 'author_decision.json', 'run_manifest.json',
+    }
+    assert hashlib.sha256((run_dir / 'prompt.txt').read_bytes()).hexdigest() == run.prompt_sha256
+    assert service.registry.load_task(task.task_id).active_run_id == run.run_id
+    assert not list(service.registry.runs_dir.glob('.pending-run-*'))

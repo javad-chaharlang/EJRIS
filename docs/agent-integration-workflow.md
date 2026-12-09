@@ -78,3 +78,13 @@ so completed history survives application restarts.
 Run `python scripts/check_codex_health.py` for local capability and
 authentication checks. The optional `--live` form sends only anonymous
 synthetic text and must be invoked deliberately.
+
+
+New agent runs are prepared in a private, hidden project-local staging
+directory and exposed as a `RUN-*` directory only once all prompt, context,
+schema and manifest files are present. A handled write failure leaves the
+parent task and its exact approval unchanged, so the user can retry queuing.
+After an abrupt process exit a hidden `.pending-run-*` folder may remain;
+keep it private and only remove it once the process that queued it is stopped.
+This does not make the separate task-pointer update transactional, nor does
+it alter stale-lock recovery.

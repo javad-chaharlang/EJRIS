@@ -145,19 +145,28 @@ class AgentRunRegistry:
         with self.lock('project-active-run'):
             if any(item.status in ACTIVE_RUNS for item in self.runs()):
                 raise ValueError('another semantic task is already active for this project')
-            if directory.exists():
+            if self.runs_dir.is_symlink():
+                raise ValueError('agent run directory must not be a symbolic link')
+            if directory.exists() or directory.is_symlink():
                 raise FileExistsError(f'duplicate run ID: {run.run_id}')
-            directory.mkdir(parents=True)
-            _atomic_json(directory / 'task.json', task.model_dump(mode='json'))
-            _atomic_json(directory / 'context_manifest.json', context.model_dump(mode='json'))
-            _write_text(directory / 'prompt.txt', prompt)
-            _write_text(directory / 'prompt_hash.txt', run.prompt_sha256 + '\n')
-            _atomic_json(directory / 'output_schema.json', output_schema)
-            _atomic_json(directory / 'author_decision.json', {
-                'decision': None, 'decision_maker': None,
-                'decision_timestamp': None, 'approval_inferred': False,
-            })
-            self.save_run(run)
+            # The worker and UI see only the complete, published RUN-* bundle.
+            with tempfile.TemporaryDirectory(prefix='.pending-run-', dir=self.runs_dir,
+                                             ignore_cleanup_errors=True) as staging_root:
+                staged = Path(staging_root) / run.run_id
+                staged.mkdir(mode=0o700)
+                _atomic_json(staged / 'task.json', task.model_dump(mode='json'))
+                _atomic_json(staged / 'context_manifest.json', context.model_dump(mode='json'))
+                _write_text(staged / 'prompt.txt', prompt)
+                _write_text(staged / 'prompt_hash.txt', run.prompt_sha256 + '\n')
+                _atomic_json(staged / 'output_schema.json', output_schema)
+                _atomic_json(staged / 'author_decision.json', {
+                    'decision': None, 'decision_maker': None,
+                    'decision_timestamp': None, 'approval_inferred': False,
+                })
+                _atomic_json(staged / 'run_manifest.json', run.model_dump(mode='json'))
+                if directory.exists() or directory.is_symlink():
+                    raise FileExistsError(f'duplicate run ID: {run.run_id}')
+                staged.rename(directory)
         return directory
 
     def save_run(self, run: AgentRun) -> Path:
