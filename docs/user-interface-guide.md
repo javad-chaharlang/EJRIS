@@ -117,8 +117,13 @@ and the read-only audit timeline.
 10. **Scientific QA** runs local audits and imports explicit QA decisions.
 11. **Response Letter** prepares/imports response records and verifies the
     generated DOCX against the source of truth.
-12. **Visual QA** requires a manual decision and all inspection fields for
-    every mandatory artifact. No visual approval is inferred.
+12. **Visual QA** lists all five required artifacts with their local downloads
+    and exact SHA-256 values. Open and compare the highlighted and clean
+    manuscripts first, then check the response letter, revision workbook,
+    and scientific QA report. Record a decision for each artifact and
+    explicitly confirm inspection before submitting. If any displayed
+    artifact changes, the form starts a fresh unsigned review. No visual
+    approval is inferred.
 13. **Final Release** shows every mandatory check and requires the exact
     confirmation RELEASE <project-id> before creating an immutable package.
 14. **Agent Tasks** creates persistent semantic tasks, shows exact context,

@@ -484,3 +484,70 @@ def test_browser_recovers_interrupted_final_release_audit(tmp_path, monkeypatch)
             expect(page.get_by_test_id('stException')).to_have_count(0)
         finally:
             browser.close()
+
+
+def test_browser_visual_handoff_binds_review_to_downloaded_artifacts(tmp_path):
+    from scholarly_revision.models.project_state import ProjectState
+    from scholarly_revision.models.release import MANUAL_VISUAL_QA_ARTIFACTS
+    from scholarly_revision.services.project_state_service import ProjectStateService
+
+    sys.path.insert(0, str(ROOT / 'tests'))
+    try:
+        from phase7_helpers import make_ready_phase7_project
+    finally:
+        sys.path.pop(0)
+
+    root = make_ready_phase7_project(tmp_path / 'visual-case')
+    visual_record = root / 'audit' / 'manual_visual_qa_decisions.json'
+    final_record = root / 'audit' / 'final_release_approval.json'
+    visual_record.unlink()
+    final_record.unlink()
+    states = ProjectStateService(root)
+    states.initialize(root.name, actor='Synthetic UI fixture')
+    for target in (
+        ProjectState.INTAKE_PENDING, ProjectState.GAP_ANALYSIS_PENDING,
+        ProjectState.PLAN_APPROVAL, ProjectState.REVISION_DRAFTING,
+        ProjectState.TEXT_APPROVAL, ProjectState.REVISION_APPLICATION,
+        ProjectState.SCIENTIFIC_QA, ProjectState.RESPONSE_PREPARATION, ProjectState.VISUAL_QA,
+    ):
+        states.transition(target, action='synthetic-stage-setup', actor='Synthetic UI fixture')
+    OrchestratorService(root.parent).registry.register(
+        root, ProjectState.VISUAL_QA, project_id=root.name,
+    )
+    with running_studio(tmp_path / 'visual-studio') as url, sync_playwright() as pw:
+        browser = pw.chromium.launch(headless=True)
+        try:
+            page = browser.new_page(accept_downloads=True)
+            page.goto(url)
+            sidebar = page.get_by_test_id('stSidebar')
+            field = sidebar.get_by_role('textbox', name='Workspace root')
+            field.fill(str(root.parent), timeout=30000)
+            field.press('Tab')
+            page.get_by_role('button', name='Resume Current Project', exact=True).click(
+                timeout=30000,
+            )
+            submit = page.get_by_role('button', name='Record visual-QA decisions', exact=True)
+            expect(submit).to_be_enabled(timeout=30000)
+            for name in MANUAL_VISUAL_QA_ARTIFACTS:
+                payload = (root / 'outputs' / name).read_bytes()
+                expect(page.get_by_text(sha256(payload).hexdigest(), exact=True).first).to_be_visible()
+                with page.expect_download() as download_info:
+                    page.get_by_role('button', name=f'Download {name}', exact=True).click()
+                download = download_info.value
+                assert download.suggested_filename == name
+                assert download.path().read_bytes() == payload
+            submit.click()
+            expect(page.get_by_text('Explicit inspection confirmation is required.')).to_be_visible()
+            assert not visual_record.exists()
+            checked = page.get_by_role('checkbox', name=re.compile('I personally inspected'))
+            checked.press('Space')
+            expect(checked).to_be_checked()
+            revised = root / 'outputs' / 'Revision_Master.xlsx'
+            revised.write_bytes(revised.read_bytes() + b' ')
+            submit.click()
+            expect(page.get_by_text(sha256(revised.read_bytes()).hexdigest(), exact=True)).to_be_visible()
+            expect(checked).not_to_be_checked()
+            assert not visual_record.exists() and not final_record.exists()
+            assert states.load().state is ProjectState.VISUAL_QA
+        finally:
+            browser.close()
