@@ -43,6 +43,10 @@ def _read_bytes(root: Path, path: Path) -> bytes:
     return path.read_bytes()
 
 
+def scoped_artifact_sha256(root: Path, path: Path) -> str:
+    return hashlib.sha256(_read_bytes(root, path)).hexdigest()
+
+
 def _read_object(root: Path, path: Path) -> tuple[dict, str]:
     raw = _read_bytes(root, path)
     obj = json.loads(raw)

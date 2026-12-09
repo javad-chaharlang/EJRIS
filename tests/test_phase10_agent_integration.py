@@ -913,3 +913,51 @@ def test_stale_agent_context_blocks_output_without_mutation(project, when, damag
                 task.task_id, actor='Synthetic Author')
     assert {p: p.read_bytes() for p in tracked} == before
     assert not (project / 'working' / 'agent_gap_analysis_staging.json').exists()
+
+
+@pytest.mark.parametrize('retry', ['exact', 'other_actor', 'changed_stage', 'stale_source'])
+def test_retry_partial_gap_after_staging_before_import_status(project, monkeypatch, retry):
+    from scholarly_revision.models.agent_run import AgentAuthorDecision
+    from scholarly_revision.services.project_state_service import ProjectStateService
+    from scholarly_revision.workflows.agent_assisted_workflow import AgentAssistedWorkflow
+
+    service, task, _ = _validated_gap_output(project)
+    actor = 'Synthetic Author'
+    service.decide_output(task.task_id, AgentAuthorDecision.APPROVE_IMPORT, actor=actor)
+
+    def interrupt(*args, **kwargs):
+        raise OSError('synthetic interruption before import status')
+
+    def gap_events():
+        return [event for event in ProjectStateService(project).timeline()
+                if event.event_type == 'AGENT_GAP_OUTPUT_IMPORTED']
+
+    workspace = OrchestratorService(project.parent)
+    first = AgentAssistedWorkflow(project, workspace)
+    monkeypatch.setattr(first.tasks, 'mark_imported', interrupt)
+    with pytest.raises(OSError, match='synthetic interruption'):
+        first.import_approved_output(task.task_id, actor=actor)
+    assert service.registry.load_task(task.task_id).status is AgentTaskStatus.APPROVED
+    stage = project / 'working' / 'agent_gap_analysis_staging.json'
+    assert len(gap_events()) == 1
+
+    fresh = AgentAssistedWorkflow(project, workspace)
+    if retry == 'changed_stage':
+        stage.write_bytes(stage.read_bytes() + b' ')
+    elif retry == 'stale_source':
+        source = project / 'working' / 'reviewer_comments.json'
+        source.write_bytes(source.read_bytes() + b' ')
+    elif retry == 'other_actor':
+        actor = 'Other Synthetic Author'
+    before = stage.read_bytes()
+
+    if retry == 'exact':
+        result = fresh.import_approved_output(task.task_id, actor=actor)
+        assert result.imported and result.staged and result.record_count == 1
+        assert service.registry.load_task(task.task_id).status is AgentTaskStatus.IMPORTED
+    else:
+        with pytest.raises((ValueError, PermissionError), match='changed|same actor'):
+            fresh.import_approved_output(task.task_id, actor=actor)
+        assert service.registry.load_task(task.task_id).status is AgentTaskStatus.APPROVED
+    assert stage.read_bytes() == before
+    assert len(gap_events()) == 1

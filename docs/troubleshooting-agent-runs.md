@@ -62,3 +62,12 @@ Test Codex Connection performs only local version, help, and login-status
 commands. Run Safe JSON Smoke Test is an explicit live action from Settings
 and sends only the anonymous health sentence documented in the script. Normal
 tests mock the CLI and never make live model calls.
+
+If a partial gap-analysis import recorded its staged audit event but was
+interrupted before the import status changed, the same actor may explicitly
+retry the same approved run. EJRIS verifies the approval receipt, current source
+context, and exact staged bytes, then finishes the import status without
+replaying the staging write. If the staging file changed, review the project
+before proceeding rather than rewriting the staged file. This does not cover
+an interruption before the staging audit event, full gap import, or an
+interruption after the first import status write.

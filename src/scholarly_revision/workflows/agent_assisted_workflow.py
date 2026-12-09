@@ -8,7 +8,9 @@ from scholarly_revision.models.agent_task import AgentTaskStatus, AgentTaskType
 from scholarly_revision.models.enums import ApprovalState
 from scholarly_revision.models.reviewer import ReviewerComment, RevisionAction
 from scholarly_revision.services.agent_run_registry import AgentRunRegistry
-from scholarly_revision.services.agent_output_integrity import validated_output_snapshot
+from scholarly_revision.services.agent_output_integrity import (
+    scoped_artifact_sha256, validated_output_snapshot,
+)
 from scholarly_revision.services.agent_task_service import AgentTaskService
 from scholarly_revision.services.gap_analysis_service import read_json, write_json
 from scholarly_revision.services.orchestrator_service import OrchestratorService
@@ -45,10 +47,10 @@ class AgentAssistedWorkflow:
             or not run.validation_passed
         ):
             raise PermissionError('run is not valid and author-approved')
-        output = validated_output_snapshot(self.registry, task, run, require_approval=True).data
+        snapshot = validated_output_snapshot(self.registry, task, run, require_approval=True)
+        output = snapshot.data
         handlers = {
             AgentTaskType.COMMENT_INTERPRETATION: self._comments,
-            AgentTaskType.GAP_ANALYSIS: self._gap,
             AgentTaskType.REVISION_PLAN_DRAFT: self._plan,
             AgentTaskType.REVISION_TEXT_DRAFT: self._drafts,
             AgentTaskType.PREAPPLICATION_RESPONSE_DRAFT: self._preapplication_responses,
@@ -57,7 +59,10 @@ class AgentAssistedWorkflow:
             AgentTaskType.RESPONSE_LETTER_DRAFT: self._responses,
             AgentTaskType.GENERAL_RESEARCH_NOTE: self._notes,
         }
-        staged, count, message = handlers[task.task_type](task, output, actor)
+        if task.task_type is AgentTaskType.GAP_ANALYSIS:
+            staged, count, message = self._gap_retry_or_stage(task, run, snapshot, actor)
+        else:
+            staged, count, message = handlers[task.task_type](task, output, actor)
         self.tasks.mark_imported(task_id, actor=actor)
         return AgentImportResult(
             task_id=task_id, task_type=task.task_type.value, imported=True,
@@ -89,8 +94,31 @@ class AgentAssistedWorkflow:
         self._event('AGENT_INTERPRETATIONS_IMPORTED', actor, task, len(incoming))
         return False, len(incoming), 'Approved interpretations imported; manuscript unchanged.'
 
-    def _gap(self, task, output, actor):
+    def _gap_retry_or_stage(self, task, run, snapshot, actor):
         path = self.root / 'working' / 'agent_gap_analysis_staging.json'
+        receipt_key = {'run_id': run.run_id, 'review_fingerprint': snapshot.fingerprint}
+        staged = [
+            event for event in self.state.timeline()
+            if event.event_type == 'AGENT_GAP_OUTPUT_IMPORTED'
+            and event.details.get('task_id') == task.task_id
+            and event.details.get('run_id') == run.run_id
+        ]
+        count = len(snapshot.data['assessments'])
+        if staged:
+            if len(staged) != 1:
+                raise ValueError('ambiguous partial gap staging receipt; manual review required')
+            receipt = staged[0]
+            if receipt.actor != actor:
+                raise PermissionError('only the same actor may retry partial gap staging')
+            if (receipt.project_id != task.project_id
+                    or receipt.details.get('review_fingerprint') != snapshot.fingerprint
+                    or receipt.details.get('record_count') != count
+                    or receipt.details.get('staging_sha256') != scoped_artifact_sha256(self.root, path)):
+                raise ValueError('partial gap staging or its receipt changed; manual review required')
+            return True, count, 'Existing exact partial gap staging verified; import status completed.'
+        return self._gap(task, snapshot.data, actor, path, receipt_key)
+
+    def _gap(self, task, output, actor, path, receipt_key):
         current = read_json(path) if path.is_file() else {'assessments': []}
         merged = {item['comment_id']: item for item in current['assessments']}
         merged.update({item['comment_id']: item for item in output['assessments']})
@@ -104,7 +132,10 @@ class AgentAssistedWorkflow:
         complete = set(merged) == all_comments
         if complete:
             self.orchestrator.import_gap_analysis(self.root, path, actor=actor)
-        self._event('AGENT_GAP_OUTPUT_IMPORTED', actor, task, len(output['assessments']))
+        extra = None if complete else {
+            **receipt_key, 'staging_sha256': scoped_artifact_sha256(self.root, path),
+        }
+        self._event('AGENT_GAP_OUTPUT_IMPORTED', actor, task, len(output['assessments']), extra=extra)
         return not complete, len(output['assessments']), (
             'All comments covered; governed gap import completed.'
             if complete else 'Approved records staged; remaining comments are still required.'
@@ -248,9 +279,9 @@ class AgentAssistedWorkflow:
         self._event('AGENT_RESEARCH_OUTPUT_IMPORTED', actor, task, len(output[key]))
         return False, len(output[key]), 'Approved research notes imported; no manuscript text changed.'
 
-    def _event(self, event_type, actor, task, count):
+    def _event(self, event_type, actor, task, count, *, extra=None):
         self.state.record_event(
             event_type=event_type, action='import_approved_agent_output', actor=actor,
             details={'task_id': task.task_id, 'task_type': task.task_type.value,
-                     'record_count': count},
+                     'record_count': count, **(extra or {})},
         )
