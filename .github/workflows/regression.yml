@@ -57,6 +57,47 @@ jobs:
           cd "$smoke_dir"
           env -u PYTHONPATH "$smoke_python" smoke_installed_wheel.py
 
+  windows-wheel-smoke:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    env:
+      PYTHONUTF8: '1'
+      PLAYWRIGHT_SKIP_BROWSER_GC: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install wheel and rehearse the anonymous Studio on Windows
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Invoke-Checked([string]$Executable, [string[]]$Cli) {
+            & $Executable @Cli
+            if ($LASTEXITCODE -ne 0) { throw "$Executable failed (exit $LASTEXITCODE)" }
+          }
+          $smoke = Join-Path $env:RUNNER_TEMP ("ejris-wheel-" + [Guid]::NewGuid())
+          New-Item -ItemType Directory -Path $smoke | Out-Null
+          try {
+            $venv = Join-Path $smoke 'venv'
+            $dist = Join-Path $smoke 'dist'
+            Invoke-Checked 'python' @('-m','venv',$venv)
+            $python = Join-Path $venv 'Scripts/python.exe'
+            Invoke-Checked $python @('-m','pip','wheel','--no-deps','--wheel-dir',$dist,'.')
+            $wheel = @(Get-ChildItem -LiteralPath $dist -Filter '*.whl' -File)
+            if ($wheel.Count -ne 1) { throw 'Expected exactly one project wheel' }
+            Invoke-Checked $python @('-m','pip','install',$wheel[0].FullName,'playwright')
+            Invoke-Checked $python @('-m','pip','check')
+            $env:PLAYWRIGHT_BROWSERS_PATH = Join-Path $smoke 'browsers'
+            Invoke-Checked $python @('-m','playwright','install','chromium')
+            Copy-Item -LiteralPath 'scripts/smoke_installed_wheel.py' -Destination $smoke
+            Remove-Item -LiteralPath Env:PYTHONPATH -ErrorAction SilentlyContinue
+            Push-Location -LiteralPath $smoke
+            try { Invoke-Checked $python @('smoke_installed_wheel.py','--browser') }
+            finally { Pop-Location }
+          }
+          finally { Remove-Item -LiteralPath $smoke -Recurse -Force }
+
   browser-regression:
     runs-on: ubuntu-latest
     timeout-minutes: 15

@@ -21,6 +21,31 @@ from scholarly_revision.services.orchestrator_service import NewProjectRequest, 
 from scholarly_revision.services.project_state_service import ProjectStateService
 
 
+def stop_smoke_studio(proc: subprocess.Popen) -> None:
+    if proc.poll() is not None:
+        return
+    if os.name == 'nt':
+        # Clean up only the exact tree the smoke opened. Windows terminate()
+        # targets the shim alone and can orphan its Streamlit child.
+        taskkill = Path(os.environ['SystemRoot']) / 'System32' / 'taskkill.exe'
+        result = subprocess.run(
+            [str(taskkill), '/PID', str(proc.pid), '/T', '/F'],
+            capture_output=True, text=True, timeout=10, check=False,
+        )
+        if result.returncode != 0 and proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=10)
+            raise AssertionError('Windows smoke process tree could not be stopped')
+        proc.wait(timeout=10)
+        return
+    proc.terminate()
+    try:
+        proc.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait()
+
+
 def smoke_studio(workspace: Path, *, browser: bool) -> None:
     command = shutil.which('ejris-studio', path=sysconfig.get_path('scripts'))
     assert command, 'installed ejris-studio console entrypoint is missing'
@@ -49,19 +74,16 @@ def smoke_studio(workspace: Path, *, browser: bool) -> None:
             if browser:
                 smoke_browser(url, workspace, port)
         finally:
-            if proc.poll() is None:
-                proc.terminate()
-                try:
-                    proc.wait(timeout=10)
-                except subprocess.TimeoutExpired:
-                    proc.kill()
-                    proc.wait()
-        if os.name == 'posix':
+            stop_smoke_studio(proc)
+        for _ in range(20):
             try:
-                with urlopen(url + '/_stcore/health', timeout=1):
-                    raise AssertionError('installed Studio kept listening after stop')
+                with socket.create_connection(('127.0.0.1', port), timeout=0.3):
+                    pass
             except OSError:
-                pass
+                break
+            time.sleep(0.10)
+        else:
+            raise AssertionError('installed Studio kept listening after stop')
 
 
 def smoke_browser(url: str, workspace: Path, port: int) -> None:
