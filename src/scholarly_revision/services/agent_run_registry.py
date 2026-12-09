@@ -87,6 +87,16 @@ class AgentRunRegistry:
             _atomic_json(self.task_path(task.task_id), task.model_dump(mode='json'))
         return self.task_path(task.task_id)
 
+    def save_task_if_unchanged(self, prior: AgentTask, updated: AgentTask) -> Path:
+        if prior.task_id != updated.task_id or prior.project_id != updated.project_id:
+            raise ValueError('task update changes its identity')
+        with self.lock(prior.task_id):
+            if self.load_task(prior.task_id) != prior:
+                raise ValueError('approved task changed during queuing; review it again')
+            path = self.task_path(prior.task_id)
+            _atomic_json(path, updated.model_dump(mode='json'))
+            return path
+
     def add_task(self, task: AgentTask) -> Path:
         if self.task_path(task.task_id).exists():
             raise FileExistsError(f'duplicate task ID: {task.task_id}')

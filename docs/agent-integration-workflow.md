@@ -86,5 +86,11 @@ schema and manifest files are present. A handled write failure leaves the
 parent task and its exact approval unchanged, so the user can retry queuing.
 After an abrupt process exit a hidden `.pending-run-*` folder may remain;
 keep it private and only remove it once the process that queued it is stopped.
-This does not make the separate task-pointer update transactional, nor does
-it alter stale-lock recovery.
+If the full queue bundle was published but the task pointer was not updated,
+the original approver may explicitly retry queuing. The run is reused only
+when the approved task, context, queued payload, schema and untouched author
+record all agree, along with a complete pre-queue backup. Without that
+backup, the Studio cannot establish whether Pilot Mode required it when the
+run was originally created, so automatic attachment is refused. Changed or
+incomplete records require manual review. This does not make the entire
+workflow transactional or alter stale-lock recovery.

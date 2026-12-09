@@ -20,7 +20,7 @@ from scholarly_revision.services.project_state_service import ProjectStateServic
 from scholarly_revision.skill_registration import SKILL_ID, manuscript_skill_registry
 from scholarly_revision.domain_registration import validate_domain_snapshot
 from scholarly_revision.tools.prompt_package_builder import (
-    PROMPT_VERSION, build_prompt_package, output_schema_for,
+    AgentPromptPackage, PROMPT_VERSION, build_prompt_package, output_schema_for,
 )
 
 @dataclass(frozen=True, slots=True)
@@ -226,6 +226,17 @@ class AgentTaskService:
         manuscript_skill_registry().require_semantic_task(SKILL_ID, task.task_type.value)
         context = self._checked_context(task)
         prompt = build_prompt_package(task, context)
+        pending = [run for run in self.registry.runs()
+                   if run.task_id == task.task_id and run.status is AgentRunStatus.QUEUED]
+        if pending:
+            if (len(pending) != 1 or actor != task.transmission_approved_by
+                    or task.active_run_id is not None):
+                raise ValueError('interrupted queue requires the original exact approval and author')
+            with self.registry.lock('project-active-run'):
+                recovered = self._recover_queue_pointer(
+                    task, pending[0], context, prompt, actor=actor,
+                )
+            return recovered
         now = datetime.now(UTC)
         run = AgentRun(
             run_id=_identifier('RUN'), task_id=task.task_id, project_id=task.project_id,
@@ -250,8 +261,71 @@ class AgentTaskService:
                 backup / 'approved-context.json',
             )
             shutil.copy2(self.registry.run_dir(run.run_id) / 'prompt.txt', backup / 'prompt.txt')
-        self.registry.save_task(queued_task)
+        self.registry.save_task_if_unchanged(task, queued_task)
         self._event('AGENT_RUN_QUEUED', 'queue_agent_run', actor, queued_task, {
+            'run_id': run.run_id, 'prompt_version': prompt.version,
+        })
+        return run
+
+    def _recover_queue_pointer(
+        self, task: AgentTask, run: AgentRun, context: AgentContextManifest,
+        prompt: AgentPromptPackage, *, actor: str,
+    ) -> AgentRun:
+        error = 'interrupted queue does not match the approved run; manual review required'
+        expected_run = AgentRun(
+            run_id=run.run_id, task_id=task.task_id, project_id=task.project_id,
+            status=AgentRunStatus.QUEUED, progress_percent=0, created_at=run.created_at,
+            updated_at=run.created_at, prompt_version=prompt.version,
+            prompt_sha256=prompt.sha256, context_manifest_sha256=task.context_manifest_sha256,
+            output_schema_name=task.requested_output_schema, structured_mode='AUTO',
+        )
+        if run != expected_run or self.registry.load_run(run.run_id) != run:
+            raise ValueError(error)
+        directory = self.registry.run_dir(run.run_id)
+        names = {'task.json', 'context_manifest.json', 'prompt.txt', 'prompt_hash.txt',
+                 'output_schema.json', 'author_decision.json', 'run_manifest.json'}
+        if directory.is_symlink() or {p.name for p in directory.iterdir()} != names:
+            raise ValueError(error)
+
+        def recorded(path: Path) -> bytes:
+            if any(parent.is_symlink() for parent in (path, *path.parents) if parent != self.root
+                   and parent.is_relative_to(self.root)) or not path.is_file():
+                raise ValueError(error)
+            return path.read_bytes()
+
+        queued_task = task.model_copy(update={
+            'status': AgentTaskStatus.QUEUED, 'updated_at': run.created_at,
+            'active_run_id': run.run_id, 'last_error_code': None, 'last_error_message': None,
+        })
+        source_context = self.registry.tasks_dir / f'{task.task_id}.context.json'
+        if (
+            AgentTask.model_validate_json(recorded(directory / 'task.json')) != queued_task
+            or AgentContextManifest.model_validate_json(recorded(directory / 'context_manifest.json')) != context
+            or recorded(directory / 'prompt.txt') != prompt.text.encode('utf-8')
+            or recorded(directory / 'prompt_hash.txt') != (prompt.sha256 + '\n').encode('utf-8')
+            or json.loads(recorded(directory / 'output_schema.json')) != prompt.output_schema
+            or json.loads(recorded(directory / 'author_decision.json')) != {
+                'decision': None, 'decision_maker': None,
+                'decision_timestamp': None, 'approval_inferred': False,
+            }
+        ):
+            raise ValueError(error)
+        # There is no policy snapshot proving this interrupted run was
+        # originally queued with Pilot Mode off. Never infer that backup
+        # was optional from current settings.
+        backup = self.root / 'backups' / 'agent_tasks' / run.run_id
+        if any(
+            recorded(backup / name) != recorded(source)
+            for name, source in (
+                ('task-before-queue.json', self.registry.task_path(task.task_id)),
+                ('approved-context.json', source_context),
+                ('prompt.txt', directory / 'prompt.txt'),
+            )
+        ):
+            raise ValueError(error)
+        self._checked_context(task)
+        self.registry.save_task_if_unchanged(task, queued_task)
+        self._event('AGENT_RUN_QUEUED', 'recover_agent_queue', actor, queued_task, {
             'run_id': run.run_id, 'prompt_version': prompt.version,
         })
         return run

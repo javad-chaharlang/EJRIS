@@ -756,3 +756,50 @@ def test_failed_new_run_never_publishes_partial_run_and_can_retry(project, monke
     assert hashlib.sha256((run_dir / 'prompt.txt').read_bytes()).hexdigest() == run.prompt_sha256
     assert service.registry.load_task(task.task_id).active_run_id == run.run_id
     assert not list(service.registry.runs_dir.glob('.pending-run-*'))
+
+
+
+@pytest.mark.parametrize('damage', [None, 'prompt', 'actor', 'backup'])
+def test_explicit_queue_retry_recovers_only_exact_published_run(project, monkeypatch, damage):
+    from scholarly_revision.services.agent_task_service import AgentSettings, save_agent_settings
+
+    save_agent_settings(project, AgentSettings(pilot_mode=True))
+    service, task, _, _ = _prepared_gap(project)
+    actor = 'Synthetic Author'
+    service.transmission_decision(
+        task.task_id, TransmissionDecision.APPROVE_TRANSMISSION, actor=actor,
+    )
+    task_path = service.registry.task_path(task.task_id)
+    approved_bytes = task_path.read_bytes()
+
+    def crash_before_task_pointer(*args):
+        raise OSError('synthetic interruption after complete publication')
+
+    with monkeypatch.context() as simulated:
+        simulated.setattr(service.registry, 'save_task_if_unchanged', crash_before_task_pointer)
+        with pytest.raises(OSError, match='after complete publication'):
+            service.queue(task.task_id, actor=actor)
+    run, = service.registry.runs()
+    directory = service.registry.run_dir(run.run_id)
+    assert task_path.read_bytes() == approved_bytes
+    assert service.registry.load_task(task.task_id).active_run_id is None
+    if damage == 'prompt':
+        (directory / 'prompt.txt').write_text('changed synthetic prompt', encoding='utf-8')
+    elif damage == 'backup':
+        (project / 'backups' / 'agent_tasks' / run.run_id / 'prompt.txt').unlink()
+        save_agent_settings(project, AgentSettings(pilot_mode=False))
+    if damage:
+        with pytest.raises(ValueError, match='interrupted queue'):
+            service.queue(task.task_id, actor='Different Author' if damage == 'actor' else actor)
+        assert task_path.read_bytes() == approved_bytes
+        assert service.registry.runs() == [run]
+        return
+    prior_files = {p.name: p.read_bytes() for p in directory.iterdir()}
+    restored = service.queue(task.task_id, actor=actor)
+    assert restored == run
+    assert service.registry.runs() == [run]
+    assert service.registry.load_task(task.task_id).active_run_id == run.run_id
+    assert {p.name: p.read_bytes() for p in directory.iterdir()} == prior_files
+    assert not (directory / 'provider_receipt.json').exists()
+    with pytest.raises(PermissionError, match='explicit transmission approval'):
+        service.queue(task.task_id, actor=actor)
