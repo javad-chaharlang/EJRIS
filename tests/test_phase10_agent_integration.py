@@ -59,12 +59,12 @@ def _caps(executable: str) -> CodexCapabilities:
     )
 
 
-def _prepared_gap(project: Path):
+def _prepared_gap(project: Path, *, comment_index: int = 0):
     service = AgentTaskService(project)
     comments = json.loads(
         (project / 'working' / 'reviewer_comments.json').read_text(encoding='utf-8')
     )
-    comment = comments[0]
+    comment = comments[comment_index]
     task = service.create_task(
         task_type=AgentTaskType.GAP_ANALYSIS,
         purpose='Assess one anonymous synthetic comment.',
@@ -805,10 +805,10 @@ def test_explicit_queue_retry_recovers_only_exact_published_run(project, monkeyp
         service.queue(task.task_id, actor=actor)
 
 
-def _validated_gap_output(project):
+def _validated_gap_output(project, *, comment_index=0):
     from ejris.core import MockProvider
     from scholarly_revision.services.agent_worker_service import AgentWorkerService
-    service, task, _, comment = _prepared_gap(project)
+    service, task, _, comment = _prepared_gap(project, comment_index=comment_index)
     service.transmission_decision(task.task_id, TransmissionDecision.APPROVE_TRANSMISSION, actor='Synthetic Author')
     run = service.queue(task.task_id, actor='Synthetic Author')
     provider = MockProvider(json.dumps({'assessments': [{
@@ -1040,3 +1040,49 @@ def test_repair_partial_gap_completion_audit_only(project, monkeypatch, case):
         assert state.timeline_path.read_bytes() == audit_before
         assert not completion()
     assert all(p.read_bytes() == data for p, data in snapshot.items())
+
+
+@pytest.mark.parametrize('modified', [False, True])
+def test_pre_audit_gap_interruption_refuses_to_replay_uncorroborated_staging(project, monkeypatch, modified):
+    from scholarly_revision.models.agent_run import AgentAuthorDecision
+    from scholarly_revision.workflows.agent_assisted_workflow import AgentAssistedWorkflow
+
+    service, task, run = _validated_gap_output(project)
+    actor = 'Synthetic Author'
+    service.decide_output(task.task_id, AgentAuthorDecision.APPROVE_IMPORT, actor=actor)
+    orchestrator = OrchestratorService(project.parent)
+    first = AgentAssistedWorkflow(project, orchestrator)
+
+    def interrupted(*args, **kwargs):
+        raise OSError('synthetic interruption before staging receipt')
+
+    monkeypatch.setattr(first, '_event', interrupted)
+    with pytest.raises(OSError, match='synthetic interruption'):
+        first.import_approved_output(task.task_id, actor=actor)
+    stage = project / 'working' / 'agent_gap_analysis_staging.json'
+    if modified:
+        stage.write_bytes(stage.read_bytes() + b' ')
+    snapshot = {p: p.read_bytes() for p in (
+        stage, first.state.timeline_path, first.state.state_path,
+        service.registry.task_path(task.task_id),
+        service.registry.run_dir(run.run_id) / 'run_manifest.json',
+        service.registry.run_dir(run.run_id) / 'author_decision.json',
+    )}
+    fresh = AgentAssistedWorkflow(project, orchestrator)
+    with pytest.raises(ValueError, match='gap staging is not backed by a current audit receipt'):
+        fresh.import_approved_output(task.task_id, actor=actor)
+    assert all(p.read_bytes() == data for p, data in snapshot.items())
+    assert service.registry.load_task(task.task_id).status is AgentTaskStatus.APPROVED
+
+
+def test_new_gap_import_can_extend_audited_staging(project):
+    from scholarly_revision.models.agent_run import AgentAuthorDecision
+    from scholarly_revision.workflows.agent_assisted_workflow import AgentAssistedWorkflow
+
+    actor = 'Synthetic Author'
+    workspace = OrchestratorService(project.parent)
+    for index in range(2):
+        service, task, _ = _validated_gap_output(project, comment_index=index)
+        service.decide_output(task.task_id, AgentAuthorDecision.APPROVE_IMPORT, actor=actor)
+        result = AgentAssistedWorkflow(project, workspace).import_approved_output(task.task_id, actor=actor)
+        assert result.imported and result.staged

@@ -188,10 +188,23 @@ class AgentAssistedWorkflow:
         return None
 
     def _gap_retry_or_stage(self, task, run, snapshot, actor):
-        count = self._checked_gap_staging(task, run, snapshot, actor, self.state.timeline())
+        state = self.state.load()
+        events = self.state.timeline()
+        if (state.project_id != task.project_id or len(events) != state.sequence + 1
+                or any(event.sequence != i or event.project_id != state.project_id
+                       for i, event in enumerate(events))):
+            raise ValueError('project audit timeline is not continuous; manual review required')
+        count = self._checked_gap_staging(task, run, snapshot, actor, events)
         if count is not None:
             return True, count, 'Existing exact partial gap staging verified; import status completed.'
         path = self.root / 'working' / 'agent_gap_analysis_staging.json'
+        previous = next((event for event in reversed(events)
+                         if event.event_type == 'AGENT_GAP_OUTPUT_IMPORTED'), None)
+        if path.exists() or path.is_symlink() or previous is not None:
+            if (previous is None or not previous.details.get('staging_sha256')
+                    or not path.is_file()
+                    or previous.details['staging_sha256'] != scoped_artifact_sha256(self.root, path)):
+                raise ValueError('gap staging is not backed by a current audit receipt; manual review required')
         receipt_key = {'run_id': run.run_id, 'review_fingerprint': snapshot.fingerprint}
         return self._gap(task, snapshot.data, actor, path, receipt_key)
 

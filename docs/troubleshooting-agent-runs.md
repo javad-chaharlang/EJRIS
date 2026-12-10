@@ -85,3 +85,11 @@ continuous project timeline. It neither rewrites the imported statuses
 nor reruns the import. This API is not a general audit repair: a missing
 sequence entry after the audit started, interruptions before the staging
 audit, and full gap imports still require manual review.
+
+
+If interruption happened after writing the gap staging file but before its
+staging audit entry, EJRIS does not replay the handler or infer that the
+staging was reviewed. A new approved gap task may extend staging only when
+its existing bytes match the latest staging audit receipt. A missing,
+uncorroborated, or changed staging file requires local manual review;
+retain the existing file and audit evidence.
