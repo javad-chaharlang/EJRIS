@@ -48,6 +48,7 @@ def make_ready_phase7_project(
     tmp_path: Path, *,
     before_response: Callable[[Path], None] | None = None,
     stop_after_response_export: bool = False,
+    stop_before_response_export: bool = False,
 ) -> Path:
     root = tmp_path / 'anonymous-phase7-project'
     for name in ('working', 'outputs', 'audit', 'config', 'rendered', 'input'):
@@ -135,6 +136,8 @@ def make_ready_phase7_project(
     }]})
     if before_response is not None:
         before_response(root)
+    if stop_before_response_export:
+        return root
     generated = generate_response_letter(root, draft)
     if stop_after_response_export:
         return root
