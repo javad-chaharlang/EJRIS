@@ -45,6 +45,12 @@ python scripts/generate_response_letter.py `
   --response-draft <completed-response.json>
 ```
 
+EJRIS writes and checks the Word document in the output directory before
+exposing its final filename. If that write is interrupted before publication,
+retry the same reviewed draft. An existing response is never replaced. The
+local workspace filesystem must support hard links. This protects the DOCX
+publication boundary, not the entire response export as one transaction.
+
 This creates:
 
 - `outputs/Response_to_Reviewers.docx`

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -147,10 +149,11 @@ def build_response_docx(
     '''Build a professional editable DOCX from a strictly validated package.'''
 
     response = ResponsePackage.model_validate(package)
-    destination = Path(output_path).expanduser().resolve()
+    requested = Path(output_path).expanduser()
+    destination = requested.parent.resolve() / requested.name
     if destination.suffix.lower() != '.docx':
         raise ValueError('response letter output must be a DOCX file')
-    if destination.exists():
+    if destination.exists() or destination.is_symlink():
         raise FileExistsError(f'response letter already exists: {destination}')
     document = Document()
     _black(document)
@@ -197,8 +200,21 @@ def build_response_docx(
     document.add_heading('Closing Statement', level=1)
     document.add_paragraph(response.closing_statement)
     destination.parent.mkdir(parents=True, exist_ok=True)
-    document.save(destination)
-    Document(destination)
+    fd, temporary = tempfile.mkstemp(
+        prefix='.response-export-', suffix='.tmp', dir=destination.parent,
+    )
+    staged = Path(temporary)
+    try:
+        with os.fdopen(fd, 'w+b') as stream:
+            document.save(stream)
+            stream.flush()
+            os.fsync(stream.fileno())
+        Document(staged)
+        # Expose only a complete DOCX, and never replace a file that appeared
+        # while rendering. Same-directory staging keeps both on one filesystem.
+        os.link(staged, destination)
+    finally:
+        staged.unlink(missing_ok=True)
     return destination
 
 
