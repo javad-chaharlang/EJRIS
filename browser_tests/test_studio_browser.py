@@ -620,3 +620,62 @@ def test_browser_final_release_rejects_stale_visual_review_without_receipt(tmp_p
             assert artifact.read_bytes() == changed
         finally:
             browser.close()
+
+
+def test_browser_response_reviewer_cannot_deselect_only_review_group(tmp_path):
+    from scholarly_revision.models.project_state import ProjectState
+    from scholarly_revision.services.project_state_service import ProjectStateService
+
+    sys.path.insert(0, str(ROOT / 'tests'))
+    try:
+        from phase7_helpers import make_ready_phase7_project
+    finally:
+        sys.path.pop(0)
+
+    root = make_ready_phase7_project(
+        tmp_path / 'response-case', stop_after_response_export=True,
+    )
+    state = ProjectStateService(root)
+    state.initialize(root.name, actor='Synthetic UI fixture')
+    for target in (
+        ProjectState.INTAKE_PENDING, ProjectState.GAP_ANALYSIS_PENDING,
+        ProjectState.PLAN_APPROVAL, ProjectState.REVISION_DRAFTING,
+        ProjectState.TEXT_APPROVAL, ProjectState.REVISION_APPLICATION,
+        ProjectState.SCIENTIFIC_QA, ProjectState.RESPONSE_PREPARATION,
+    ):
+        state.transition(target, action='synthetic-stage-setup', actor='Synthetic UI fixture')
+    service = OrchestratorService(root.parent)
+    service.registry.register(root, ProjectState.RESPONSE_PREPARATION, project_id=root.name)
+    response = root / 'outputs' / 'Response_to_Reviewers.docx'
+    before = sha256(response.read_bytes()).hexdigest()
+
+    with running_studio(tmp_path / 'response-studio') as url, sync_playwright() as pw:
+        browser = pw.chromium.launch(headless=True)
+        try:
+            page = browser.new_page()
+            page.goto(url)
+            sidebar = page.get_by_test_id('stSidebar')
+            field = sidebar.get_by_role('textbox', name='Workspace root')
+            field.fill(str(root.parent), timeout=30000)
+            field.press('Tab')
+            actor = sidebar.get_by_role('textbox', name='Decision maker')
+            actor.fill('Synthetic UI fixture')
+            actor.press('Tab')
+            page.get_by_role('button', name='Resume Current Project', exact=True).click(timeout=30000)
+            reviewer = page.get_by_test_id('stButtonGroup').get_by_text('REVIEWER 1', exact=True)
+            expect(reviewer).to_be_visible(timeout=30000)
+            reviewer.click()
+            expect(page.get_by_role('textbox', name='Reviewer comment')).to_have_value(
+                'Please clarify the anonymous fixture scope.',
+            )
+            verify = page.get_by_role('button', name='Verify response letter', exact=True)
+            expect(verify).to_be_enabled()
+            verify.click()
+            expect(page.get_by_text('The recorded verification matches the current response and source files.')).to_be_visible()
+            expect(page.get_by_test_id('stException')).to_have_count(0)
+            assert state.load().state is ProjectState.VISUAL_QA
+            assert sha256(response.read_bytes()).hexdigest() == before
+            assert not (root / 'audit' / 'manual_visual_qa_decisions.json').exists()
+            assert not (root / 'audit' / 'final_release_approval.json').exists()
+        finally:
+            browser.close()

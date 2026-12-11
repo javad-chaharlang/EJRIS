@@ -31,7 +31,12 @@ def render(orchestrator, project_root, actor) -> None:
         b.metric('Current verified responses', report.get('verified_count', 0) if current else '—', border=True)
         c.metric('Recorded blocked responses', report.get('blocked_count', 0) if report else '—', border=True)
         reviewers = sorted({f"{i.get('reviewer_source')} {i.get('reviewer_number') or ''}" for i in entries})
-        reviewer = st.segmented_control('Reviewer', reviewers, default=reviewers[0], key=f'response_reviewer_{scope}')
+        reviewer = st.segmented_control(
+            'Reviewer', reviewers, default=reviewers[0], required=True,
+            key=f'response_reviewer_{scope}',
+        )
+        if reviewer not in reviewers:
+            reviewer = reviewers[0]
         visible = [i for i in entries if f"{i.get('reviewer_source')} {i.get('reviewer_number') or ''}" == reviewer]
         if current and visible:
             st.progress(sum(i.get('response_status') == 'VERIFIED' for i in visible) / len(visible),
