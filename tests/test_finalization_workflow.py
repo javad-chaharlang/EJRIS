@@ -375,3 +375,57 @@ def test_visual_reopen_refuses_without_exact_stale_unreleased_scope(tmp_path, ca
     assert states.load().state is ProjectState.READY_FOR_RELEASE
     assert states.timeline() == before
     assert not (root / 'audit' / 'manual_visual_qa_history').exists()
+
+
+def test_response_verification_can_retry_interrupted_workbook_write(tmp_path, monkeypatch):
+    from openpyxl.workbook.workbook import Workbook
+    from scholarly_revision.models.project_state import ProjectState
+    from scholarly_revision.services.orchestrator_service import OrchestratorService
+    from scholarly_revision.services.project_state_service import ProjectStateService
+    from scholarly_revision.services.response_verification_service import response_report_current
+    from scholarly_revision.services.gap_analysis_service import read_json
+
+    root = make_ready_phase7_project(tmp_path, stop_after_response_export=True)
+    state = ProjectStateService(root)
+    state.initialize(root.name, actor='Synthetic fixture')
+    for target in (
+        ProjectState.INTAKE_PENDING, ProjectState.GAP_ANALYSIS_PENDING,
+        ProjectState.PLAN_APPROVAL, ProjectState.REVISION_DRAFTING,
+        ProjectState.TEXT_APPROVAL, ProjectState.REVISION_APPLICATION,
+        ProjectState.SCIENTIFIC_QA, ProjectState.RESPONSE_PREPARATION,
+    ):
+        state.transition(target, action='synthetic-state-setup', actor='Synthetic fixture')
+    service = OrchestratorService(tmp_path)
+    service.registry.register(root, ProjectState.RESPONSE_PREPARATION, project_id=root.name)
+    workbook = root / 'outputs' / 'Revision_Master.xlsx'
+    letter = root / 'outputs' / 'Response_to_Reviewers.docx'
+    hashes = sha256_file(workbook), sha256_file(letter)
+    timeline = state.timeline_path.read_bytes()
+
+    def interrupt(self, target):
+        Path(target).write_bytes(b'PK\x03\x04partial workbook')
+        raise OSError('synthetic interruption during workbook update')
+
+    with monkeypatch.context() as fault:
+        fault.setattr(Workbook, 'save', interrupt)
+        with pytest.raises(OSError, match='synthetic interruption'):
+            service.verify_response(root, actor='Synthetic fixture')
+
+    assert (sha256_file(workbook), sha256_file(letter)) == hashes
+    assert state.timeline_path.read_bytes() == timeline
+    assert not list(workbook.parent.glob('.revision-workbook-*.xlsx'))
+    assert service.available_actions(root)['verify_response']
+
+    assert service.verify_response(root, actor='Synthetic fixture').passed
+    assert state.load().state is ProjectState.VISUAL_QA
+    assert sha256_file(letter) == hashes[1]
+    report = read_json(root / 'audit' / 'response_verification_report.json')
+    assert response_report_current(root, report)
+    with_workbook = load_workbook(workbook, read_only=True)
+    try:
+        headers, first = list(with_workbook['Response_Map'].values)[:2]
+        assert dict(zip(headers, first))['Verification Status'] == 'VERIFIED'
+    finally:
+        with_workbook.close()
+    assert not (root / 'audit' / 'manual_visual_qa_decisions.json').exists()
+    assert not (root / 'audit' / 'final_release_approval.json').exists()

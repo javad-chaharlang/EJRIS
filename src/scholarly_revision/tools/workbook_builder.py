@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+import tempfile
 from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any
@@ -903,6 +905,8 @@ def update_finalization_workbook(
     '''Synchronize Phase 7 fields without overwriting author notes.'''
 
     destination = Path(path)
+    if destination.is_symlink():
+        raise ValueError('finalization workbook must not be a symbolic link')
     response_package = ResponsePackage.model_validate(package)
     consistency = [ConsistencyFinding.model_validate(item) for item in findings]
     workbook = load_workbook(destination)
@@ -1010,5 +1014,21 @@ def update_finalization_workbook(
         str(cell.value) for cell in response[1] if cell.value is not None
     ))
     _format_body(qa, _OTHER_HEADERS['QA_Findings'])
-    workbook.save(destination)
+    fd, temporary = tempfile.mkstemp(
+        prefix='.revision-workbook-', suffix='.xlsx', dir=destination.parent,
+    )
+    os.close(fd)
+    staged = Path(temporary)
+    try:
+        # Keep the existing, valid registry available through verification even
+        # if process interruption or a spreadsheet lock stops publication.
+        workbook.save(staged)
+        with staged.open('rb+') as stream:
+            os.fsync(stream.fileno())
+        load_workbook(staged, read_only=True).close()
+        if destination.is_symlink():
+            raise ValueError('finalization workbook must not be a symbolic link')
+        os.replace(staged, destination)
+    finally:
+        staged.unlink(missing_ok=True)
     return destination

@@ -64,6 +64,13 @@ Bright Green, and editor/shared/general comments use Violet.
 
 ## 2. Verify the response
 
+If verification is interrupted while saving the revision workbook, EJRIS
+keeps the previous workbook intact until the replacement is complete.
+Retry **Verify response letter** with the existing DOCX. This only protects
+workbook publication in a single-writer local workspace. Close the workbook
+in Excel before retrying. Report, workbook and workflow state are not one
+transaction.
+
 ```powershell
 python scripts/verify_response_letter.py `
   --project-root <project-path> `
