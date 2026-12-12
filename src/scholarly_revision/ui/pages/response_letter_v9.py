@@ -25,7 +25,7 @@ def render(orchestrator, project_root, actor) -> None:
         if st.button('Prepare response workspace', icon=':material/package_2:', disabled=not allowed['prepare_response']):
             try: orchestrator.prepare_response(root, actor=actor); st.success('Blank response fields prepared.'); st.rerun()
             except Exception as exc: st.error(redact_exception(exc))
-        download(root / 'working' / 'response_drafting_package.json', 'Download drafting package', 'response_package')
+        download(root, root / 'working' / 'response_drafting_package.json', 'Download drafting package', 'response_package')
     package = load_json(root / 'working' / 'response_package.json', {})
     entries = [i for section in package.get('sections', []) for i in section.get('entries', [])]
     report = load_json(root / 'audit' / 'response_verification_report.json', {})
@@ -86,5 +86,5 @@ def render(orchestrator, project_root, actor) -> None:
             st.success('The recorded verification matches the current response and source files.')
         st.caption('Recorded verification counts (not a fresh audit).')
         st.dataframe(report.get('issues', []), hide_index=True)
-        download(root / 'outputs' / 'Response_to_Reviewers.docx', 'Download response letter', 'response_letter',
+        download(root, root / 'outputs' / 'Response_to_Reviewers.docx', 'Download response letter', 'response_letter',
                  disabled=not current)

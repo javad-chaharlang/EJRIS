@@ -26,7 +26,7 @@ def render(orchestrator, project_root, actor) -> None:
         except Exception as exc:
             st.error(redact_exception(exc))
     download_path(
-        root / 'working' / 'response_drafting_package.json',
+        root, root / 'working' / 'response_drafting_package.json',
         label='Download response drafting package', key='download_response_package',
     )
     upload = st.file_uploader('Completed response draft (JSON)', type=['json'])
@@ -64,7 +64,7 @@ def render(orchestrator, project_root, actor) -> None:
     report_path = root / 'audit' / 'response_verification_report.json'
     if report_path.is_file() and read_json(report_path).get('passed') is True:
         download_path(
-            root / 'outputs' / 'Response_to_Reviewers.docx',
+            root, root / 'outputs' / 'Response_to_Reviewers.docx',
             label='Download verified response letter',
             key='download_verified_response',
         )

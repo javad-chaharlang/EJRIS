@@ -78,7 +78,7 @@ def render(orchestrator, project_root, actor) -> None:
                                ('Resolution', 'resolution'), ('Verification', 'verified_by')]:
                 st.markdown(f'**{label}:**'); st.write(item.get(key) or 'Not recorded')
     else: empty_state('No matching issues', 'Adjust the filters to inspect other findings.')
-    download(root / 'audit' / 'qa_decision_template.json', 'Download decision package', f'qa_decision_download_{scope}', disabled=not current)
+    download(root, root / 'audit' / 'qa_decision_template.json', 'Download decision package', f'qa_decision_download_{scope}', disabled=not current)
     upload = st.file_uploader('Completed QA decisions JSON', type=['json'], key=f'qa_decision_upload_{scope}')
     if st.button('Validate and import QA decisions', icon=':material/upload:',
                  disabled=not (current and allowed['import_qa_decisions'] and upload)):

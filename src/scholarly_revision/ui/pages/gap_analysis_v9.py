@@ -32,7 +32,7 @@ def render(orchestrator, project_root, actor) -> None:
         if st.button('Prepare analysis package', icon=':material/package_2:', disabled=not allowed['prepare_gap_analysis']):
             try: orchestrator.prepare_gap_analysis(root, actor=actor); st.success('Blank semantic package prepared.'); st.rerun()
             except Exception as exc: st.error(redact_exception(exc))
-        download(root / 'working' / 'gap_analysis_template.json', 'Download package', 'gap_download')
+        download(root, root / 'working' / 'gap_analysis_template.json', 'Download package', 'gap_download')
     imported = load_json(root / 'working' / 'gap_analysis_imported.json', {'assessments': []})
     assessments = imported.get('assessments', [])
     counts = {key: sum(i.get('coverage_status') == key for i in assessments) for key in

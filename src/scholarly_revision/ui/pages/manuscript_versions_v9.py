@@ -20,7 +20,7 @@ def render(orchestrator, project_root, actor) -> None:
         if st.button('Prepare draft package', icon=':material/package_2:', disabled=not allowed['prepare_revision_drafts']):
             try: orchestrator.prepare_revision_drafts(root, actor=actor); st.success('Blank draft package prepared.'); st.rerun()
             except Exception as exc: st.error(redact_exception(exc))
-        download(root / 'working' / 'revision_draft_template.json', 'Download draft package', 'draft_package')
+        download(root, root / 'working' / 'revision_draft_template.json', 'Download draft package', 'draft_package')
     upload = st.file_uploader('Completed revision drafts JSON', type=['json'], key='draft_import')
     if st.button('Import revision drafts', icon=':material/upload:',
                  disabled=not (allowed['import_revision_drafts'] and upload)):
@@ -62,4 +62,4 @@ def render(orchestrator, project_root, actor) -> None:
         if row['role'] != 'outputs': continue
         with st.container(border=True, horizontal=True):
             st.write(f"**{row['file_name']}** · {row.get('version') or 'unversioned'} · {row['sha256'][:12]}…")
-            download(root / 'outputs' / row['file_name'], 'Download', f"version_{row['file_name']}")
+            download(root, root / 'outputs' / row['file_name'], 'Download', f"version_{row['file_name']}")

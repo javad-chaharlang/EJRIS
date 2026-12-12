@@ -82,13 +82,13 @@ def action_button(
     return result
 
 
-def download_path(path: str | Path, *, label: str, key: str, disabled: bool = False) -> None:
-    source = Path(path)
-    if source.is_file():
-        st.download_button(
-            label, data=source.read_bytes(), file_name=source.name,
-            mime='application/octet-stream', key=key, disabled=disabled,
-        )
+def download_path(
+    project_root: str | Path, path: str | Path, *,
+    label: str, key: str, disabled: bool = False,
+) -> None:
+    '''Use the same project-confined, fail-closed download path as the current Studio.'''
+    from scholarly_revision.ui.components.studio import download
+    download(project_root, path, label, key, disabled=disabled)
 
 
 def json_rows(path: str | Path, *keys: str) -> list[dict[str, Any]]:

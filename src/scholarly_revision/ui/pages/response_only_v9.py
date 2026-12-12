@@ -228,6 +228,6 @@ def render_response_only_letter(orchestrator, root: Path, actor: str) -> None:
     if current:
         st.success(phrase('Exact response verified against current inputs.',
                           'متن دقیق پاسخ با ورودی‌های فعلی تطبیق داده شد.'))
-    download(root / 'outputs' / 'Response_to_Reviewers.docx',
+    download(root, root / 'outputs' / 'Response_to_Reviewers.docx',
              phrase('Download verified Word response', 'دریافت نامه Word بررسی‌شده'), 'noedit_letter_download',
              disabled=not current)
