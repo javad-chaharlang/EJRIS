@@ -568,14 +568,30 @@ OrchestratorService(Path(workspace)).apply_response_only_outputs(Path(root), act
     visual = read_json(service.prepare_visual_qa(project, actor=FIXTURE_ACTOR))
     assert len(visual['decisions']) == 5
     assert all(not d['decision'] and not d['decision_maker'] and d['opened_successfully'] is None
-               and d['artifact_sha256'] for d in visual['decisions'])
+               and d['artifact_sha256'] == sha256(
+                   (project / 'outputs' / d['artifact_name']).read_bytes()
+               ).hexdigest() for d in visual['decisions'])
     assert service.resume(state.project_id).state is ProjectState.VISUAL_QA
     assert not service.available_actions(project)['final_release']
     assert not (project / 'audit' / 'manual_visual_qa_decisions.json').exists()
     assert not (project / 'audit' / 'final_release_approval.json').exists()
     assert not (project / 'Submission_Package').exists()
+
+    def project_file_hashes() -> dict[Path, str]:
+        return {path.relative_to(project): sha256(path.read_bytes()).hexdigest()
+                for path in project.rglob('*') if path.is_file()}
+
+    before = project_file_hashes()
+    assert_restricted(lambda: service.final_release(
+        project, release_name='synthetic-response-only-forbidden', actor=FIXTURE_ACTOR,
+        decision_maker=FIXTURE_ACTOR, confirmation=f'RELEASE {state.project_id}',
+    ), 'VISUAL_QA')
+    assert project_file_hashes() == before
+    assert not (project / 'Submission_Package').exists()
+    assert service.resume(state.project_id).state is ProjectState.VISUAL_QA
     print('Installed response-only smoke: independent process exit and retry, five byte-identical DOCX copies, '
-          'zero edits, exact bilingual response verified, five unsigned visual artifacts; no release.')
+          'zero edits, exact bilingual response verified, five unsigned visual artifacts; '
+          'W12 rejected while unsigned and project files unchanged; no release.')
 
 
 def main():
