@@ -58,6 +58,7 @@ jobs:
           env -u PYTHONPATH "$smoke_python" smoke_installed_wheel.py
           env -u PYTHONPATH "$smoke_python" smoke_installed_wheel.py --visual-handoff unsigned-visual-rehearsal
           env -u PYTHONPATH "$smoke_python" smoke_installed_wheel.py --visual-handoff unsigned-bilingual-rehearsal --bilingual
+          env -u PYTHONPATH "$smoke_python" smoke_installed_wheel.py --response-only-handoff unsigned-response-only-rehearsal
 
   windows-wheel-smoke:
     runs-on: windows-latest
@@ -99,6 +100,7 @@ jobs:
               Invoke-Checked $python @('smoke_installed_wheel.py','--browser')
               Invoke-Checked $python @('smoke_installed_wheel.py','--visual-handoff','unsigned-visual-rehearsal')
               Invoke-Checked $python @('smoke_installed_wheel.py','--visual-handoff','unsigned-bilingual-rehearsal','--bilingual')
+              Invoke-Checked $python @('smoke_installed_wheel.py','--response-only-handoff','unsigned-response-only-rehearsal')
             }
             finally { Pop-Location }
           }

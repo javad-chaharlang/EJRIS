@@ -457,6 +457,127 @@ def verify_bilingual_fixture(source: Path, project: Path) -> None:
         ]
 
 
+
+def smoke_response_only_handoff(root: Path) -> None:
+    """Exercise installed response-only outputs and an abrupt, native process restart."""
+    from scholarly_revision.services.gap_analysis_service import read_json, write_json
+    from scholarly_revision.services.response_only_application_service import INTENT_FILE, VERIFICATION_FILE
+
+    manuscript = root / 'anonymous response source.docx'
+    reviewer = root / 'anonymous reviewer.docx'
+    quote = 'The tabulated scale uses arbitrary units.'
+    question = 'Can you state the existing scale units in your response?'
+    exact_response = 'Methods already states that the scale uses arbitrary units.\nواحدها قراردادی هستند.'
+    doc = Document()
+    doc.add_heading('Anonymous Response-Only Fixture', 0)
+    doc.add_heading('Methods', 1)
+    doc.add_paragraph(quote)
+    doc.save(manuscript)
+    original = manuscript.read_bytes()
+    doc = Document()
+    doc.add_heading('Reviewer 1', 1)
+    doc.add_paragraph(f'Comment 1: {question}')
+    doc.save(reviewer)
+    workspace = root / 'workspace with spaces'
+    service = OrchestratorService(workspace)
+    state = service.create_project(NewProjectRequest(
+        workspace_root=workspace, project_name='Anonymous Response Only Wheel',
+        manuscript_id='SYN-WHEEL-RESPONSE-ONLY', manuscript_title='Anonymous fixture',
+        journal='Synthetic Journal', revision_round=1, reviewer_count=1,
+        manuscript_language='English', response_language='English', citation_style='numeric',
+        result_status='NOT_APPLICABLE', reviewer_file=reviewer, manuscript_file=manuscript,
+    ), actor=FIXTURE_ACTOR)
+    project = Path(service.registry.get(state.project_id).project_root)
+    template = read_json(service.prepare_gap_analysis(project, actor=FIXTURE_ACTOR).gap_analysis_template_path)
+    assessment, = template['assessments']
+    assert assessment['comment_id'] == 'R1-C01' and assessment['original_comment'] == question
+    element = next(item for item in template['manuscript_structural_elements'] if item['text'] == quote)
+    assessment.update(
+        coverage_status='FULLY_ADDRESSED',
+        interpretation='An exact reply can cite the original Methods paragraph without editing it.',
+        manuscript_evidence=[{
+            'evidence_id': 'ANONYMOUS-SMOKE-1', 'element_ids': [element['element_id']],
+            'description': quote, 'status': 'VERIFIED', 'location': 'Methods', 'location_verified': True,
+        }],
+        author_decision_required=True, manual_review_required=False,
+        verification_status='VERIFIED', target_sections=['Methods'],
+        target_objects=[element['element_id']],
+        action_proposals=[{
+            'change_type': 'RESPONSE_ONLY', 'target_section': 'Methods',
+            'proposed_revision_summary': 'Explain the existing units in the response.',
+            'rationale': 'Methods already defines the units.',
+        }],
+    )
+    analysis = write_json(project / 'working' / 'completed_anonymous_analysis.json', template)
+    result = service.import_gap_analysis(project, analysis, actor=FIXTURE_ACTOR)
+    action, = read_json(result.revision_plan_path)['actions']
+    service.record_plan_decision(project, action_id=action['action_id'], decision='APPROVE',
+                                 decision_maker=FIXTURE_ACTOR, actor=FIXTURE_ACTOR,
+                                 author_note='Synthetic: existing Methods resolves the question.')
+    service.prepare_response_only_review(project, actor=FIXTURE_ACTOR)
+    candidate = service.prepare_response_only_exact_responses(
+        project, responses={'R1-C01': exact_response}, actor=FIXTURE_ACTOR,
+    )
+    service.approve_response_only_exact_responses(
+        project, reviewed_sha256=sha256(candidate.read_bytes()).hexdigest(), actor=FIXTURE_ACTOR,
+        decision_maker=FIXTURE_ACTOR, rationale='Synthetic: exact supported reply reviewed.',
+    )
+    crash_code = """
+import os, sys
+from pathlib import Path
+from scholarly_revision.services import response_only_application_service as application
+from scholarly_revision.services.orchestrator_service import OrchestratorService
+root, workspace, actor = sys.argv[1:]
+publish = application._publish
+def publish_then_exit(path, data):
+    published = publish(path, data)
+    if path.name == 'Revised_Manuscript_Highlighted.docx':
+        os._exit(73)
+    return published
+application._publish = publish_then_exit
+OrchestratorService(Path(workspace)).apply_response_only_outputs(Path(root), actor=actor)
+"""
+    crashed = subprocess.run([sys.executable, '-c', crash_code, str(project), str(workspace), FIXTURE_ACTOR],
+                             capture_output=True, check=False, timeout=60)
+    assert crashed.returncode == 73, crashed.stderr.decode(errors='replace')
+    assert (project / INTENT_FILE).is_file()
+    assert not (project / VERIFICATION_FILE).exists()
+    assert (project / 'outputs' / 'Revised_Manuscript_Highlighted.docx').read_bytes() == original
+    assert not (project / 'outputs' / 'Revised_Manuscript_Clean.docx').exists()
+    service = OrchestratorService(workspace)
+    assert service.resume(state.project_id).state is ProjectState.TEXT_APPROVAL
+    output = read_json(service.apply_response_only_outputs(project, actor=FIXTURE_ACTOR))
+    assert output['verified'] and output['applied_change_count'] == 0 and not output['final_release_approved']
+    paths = output['artifact_sha256']
+    docx_paths = [path for path in paths if path.endswith('.docx')]
+    assert len(docx_paths) == 5
+    assert all((project / path).read_bytes() == original for path in docx_paths)
+    assert all(sha256((project / path).read_bytes()).hexdigest() == digest for path, digest in paths.items())
+    assert (project / 'input' / manuscript.name).read_bytes() == manuscript.read_bytes() == original
+    assert read_json(project / 'audit' / 'change_log.json')['changes'] == []
+
+    qa = service.run_scientific_qa(project, actor=FIXTURE_ACTOR)
+    assert qa.report.blocker_count == 0
+    template_path = service.prepare_response(project, actor=FIXTURE_ACTOR)
+    response = service.generate_response(project, template_path, actor=FIXTURE_ACTOR)
+    entry, = response.package.entries
+    assert entry.author_response == exact_response and entry.location_status.value == 'NOT_REQUIRED'
+    assert not entry.related_change_ids and entry.changes_made == ''
+    verified = service.verify_response(project, actor=FIXTURE_ACTOR)
+    assert verified.passed and verified.verified_count == 1
+    visual = read_json(service.prepare_visual_qa(project, actor=FIXTURE_ACTOR))
+    assert len(visual['decisions']) == 5
+    assert all(not d['decision'] and not d['decision_maker'] and d['opened_successfully'] is None
+               and d['artifact_sha256'] for d in visual['decisions'])
+    assert service.resume(state.project_id).state is ProjectState.VISUAL_QA
+    assert not service.available_actions(project)['final_release']
+    assert not (project / 'audit' / 'manual_visual_qa_decisions.json').exists()
+    assert not (project / 'audit' / 'final_release_approval.json').exists()
+    assert not (project / 'Submission_Package').exists()
+    print('Installed response-only smoke: independent process exit and retry, five byte-identical DOCX copies, '
+          'zero edits, exact bilingual response verified, five unsigned visual artifacts; no release.')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     modes = parser.add_mutually_exclusive_group()
@@ -464,6 +585,10 @@ def main():
     modes.add_argument(
         '--visual-handoff', metavar='NEW_DIRECTORY', type=Path,
         help='Keep an anonymous unsigned Visual QA workspace; do not start Studio or any agent.',
+    )
+    modes.add_argument(
+        '--response-only-handoff', metavar='NEW_DIRECTORY', type=Path,
+        help='Test the installed response-only workflow and retain only an anonymous unsigned workspace.',
     )
     parser.add_argument('--bilingual', action='store_true',
                         help='Use the sibling English/Persian layout fixture with --visual-handoff.')
@@ -474,6 +599,14 @@ def main():
     assert packaged.is_relative_to(Path(sys.prefix).resolve()), packaged
     for name in ('skill_manifest.json', 'domain_packs.json'):
         assert files('scholarly_revision').joinpath(name).is_file(), name
+    if args.response_only_handoff is not None:
+        handoff = args.response_only_handoff.expanduser().absolute()
+        try:
+            handoff.mkdir(mode=0o700, exist_ok=False)
+        except OSError as exc:
+            parser.error(f'cannot create a new response-only handoff directory: {exc}')
+        smoke_response_only_handoff(handoff)
+        return
     if args.visual_handoff is None:
         directory = TemporaryDirectory(prefix='ejris-wheel-smoke-')
     else:
