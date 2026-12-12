@@ -216,3 +216,8 @@ Inspection of the synthetic desktop, narrow and dark Persian dashboard screensho
 ## M3 RTL path fix — CSS scope correction
 
 The first browser check for `e29de00` confirmed that the `bdi` metadata path rendered, but the sidebar input remained RTL: the style block emitted through the HTML component did not override the sidebar widget. Move the LTR rule into the shared base theme stylesheet, where it applies to both the persistent sidebar workspace field and the new-project workspace field. Keep the metadata path in an HTML-isolated `bdi` inside the normal Markdown container. Browser assertions continue to verify computed CSS and the visible path. Exact-SHA CI pending.
+
+
+## M3 RTL path fix — stable widget containers
+
+The shared theme rule based on Streamlit's generated widget key class did not match the actual sidebar input in the Chromium run. Give the two filesystem path inputs explicit keyed container wrappers and target those stable wrapper classes from the base stylesheet. The actual widget keys and session-state names remain unchanged. The next browser run must confirm computed LTR direction/alignment on the sidebar field and the new-project wizard field, plus the isolated path metadata. Exact-SHA CI pending.

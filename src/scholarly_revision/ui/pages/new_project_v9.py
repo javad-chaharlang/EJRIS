@@ -424,11 +424,12 @@ def _select_field(label: str, options: list[str], data_key: str,
         label, options, index=index, key=widget_key)
 
 def _render_confirmation(actor: str | None) -> None:
-    workspace_text = st.text_input(
-        'Workspace location - outside Git',
-        value=str(st.session_state.get('wiz_workspace')
-                  or st.session_state.get('workspace_root', '')),
-        key='new_project_workspace_widget')
+    with st.container(key='new_project_workspace_path'):
+        workspace_text = st.text_input(
+            'Workspace location - outside Git',
+            value=str(st.session_state.get('wiz_workspace')
+                      or st.session_state.get('workspace_root', '')),
+            key='new_project_workspace_widget')
     st.session_state['wiz_workspace'] = workspace_text
     rows, uploads_ready = _required_validation()
     st.dataframe(rows, hide_index=True)

@@ -113,9 +113,10 @@ def _render_context(service: Any, selected: Any, error: str | None) -> None:
     state['global_workspace'] = state.get('workspace_root', '')
     st.sidebar.text_input(t('decision_maker', state), key='global_actor',
                           on_change=_sync_global_context)
-    st.sidebar.text_input(t('workspace_root', state), key='global_workspace',
-                          help=t('getting_started_hint', state),
-                          on_change=_sync_global_context)
+    with st.sidebar.container(key='global_workspace_path'):
+        st.text_input(t('workspace_root', state), key='global_workspace',
+                      help=t('getting_started_hint', state),
+                      on_change=_sync_global_context)
     if error:
         st.sidebar.error(error)
     elif service is not None:
