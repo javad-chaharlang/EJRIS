@@ -1176,6 +1176,96 @@ def test_non_gap_import_fence_is_not_created_for_stale_context(project):
 @pytest.mark.parametrize('case', ['exact', 'changed_destination', 'changed_source',
                                   'wrong_actor', 'missing_receipt', 'legacy_marker',
                                   'changed_output', 'later_event'])
+
+def _approved_append_task(project, task_type):
+    from ejris.core import MockProvider
+    from scholarly_revision.models.agent_run import AgentAuthorDecision
+    from scholarly_revision.services.agent_worker_service import AgentWorkerService
+
+    service = AgentTaskService(project)
+    comment = json.loads((project / 'working' / 'reviewer_comments.json').read_bytes())[0]
+    task = service.create_task(
+        task_type=task_type, purpose='Synthetic append recovery coverage',
+        created_by='Synthetic Author', related_comment_ids=[comment['comment_id']],
+    )
+    service.prepare_context(task.task_id)
+    service.transmission_decision(
+        task.task_id, TransmissionDecision.APPROVE_TRANSMISSION, actor='Synthetic Author',
+    )
+    run = service.queue(task.task_id, actor='Synthetic Author')
+    record = {
+        'record_id': 'APPEND-SYN', 'related_comment_ids': [comment['comment_id']],
+        'analysis': 'Synthetic append record; not scientific evidence.',
+        'evidence_ids': [], 'uncertainties': [],
+    }
+    if task_type is AgentTaskType.REFERENCE_NEED_ANALYSIS:
+        payload = {'reference_needs': [record]}
+        destination = project / 'working' / 'agent_research_notes.json'
+        key = 'reference_needs'
+    elif task_type is AgentTaskType.SEMANTIC_QA_REVIEW:
+        payload = {'findings': [{
+            'issue_id': 'ISSUE-SYN', 'category': 'synthetic',
+            'severity': 'MINOR', 'description': 'Synthetic QA finding.',
+            'related_comment_ids': [comment['comment_id']], 'status': 'OPEN',
+            'resolution_required': True,
+        }]}
+        destination = project / 'audit' / 'semantic_qa_findings.json'
+        key = 'findings'
+    else:
+        payload = {'notes': [record]}
+        destination = project / 'working' / 'agent_research_notes.json'
+        key = 'notes'
+    assert AgentWorkerService(
+        project, provider=MockProvider(json.dumps(payload)),
+    ).run(task.task_id) == 0
+    service.decide_output(
+        task.task_id, AgentAuthorDecision.APPROVE_IMPORT, actor='Synthetic Author',
+    )
+    return service, task, run, destination, key
+
+
+@pytest.mark.parametrize('task_type', [
+    AgentTaskType.REFERENCE_NEED_ANALYSIS, AgentTaskType.SEMANTIC_QA_REVIEW,
+])
+@pytest.mark.parametrize('tamper', [False, True])
+def test_recover_reference_and_semantic_qa_appends_without_replay(
+    project, monkeypatch, task_type, tamper,
+):
+    from scholarly_revision.workflows.agent_assisted_workflow import (
+        AgentAssistedWorkflow, agent_import_pending,
+    )
+    service, task, run, destination, key = _approved_append_task(project, task_type)
+    actor = 'Synthetic Author'
+    orchestrator = OrchestratorService(project.parent)
+    initial = AgentAssistedWorkflow(project, orchestrator)
+
+    def stop(*args, **kwargs):
+        raise OSError('synthetic interruption after audited append')
+
+    monkeypatch.setattr(initial.tasks, 'mark_imported', stop)
+    with pytest.raises(OSError, match='synthetic interruption'):
+        initial.import_approved_output(task.task_id, actor=actor)
+    assert agent_import_pending(project)
+    if tamper:
+        destination.write_bytes(destination.read_bytes() + b' ')
+    before = destination.read_bytes()
+    fresh = AgentAssistedWorkflow(project, orchestrator)
+    if tamper:
+        with pytest.raises(ValueError, match='destination records differ|destination changed'):
+            fresh.recover_append_import(task.task_id, actor=actor)
+        assert agent_import_pending(project)
+        assert service.registry.load_task(task.task_id).status is AgentTaskStatus.APPROVED
+    else:
+        result = fresh.recover_append_import(task.task_id, actor=actor)
+        assert result.imported and result.record_count == 1
+        assert not agent_import_pending(project)
+        assert service.registry.load_task(task.task_id).status is AgentTaskStatus.IMPORTED
+        with pytest.raises(ValueError):
+            fresh.recover_append_import(task.task_id, actor=actor)
+    assert destination.read_bytes() == before
+    stored = json.loads(before)
+    assert len(stored[key]) == 1
+
 def test_recover_audited_append_without_replaying_records(project, monkeypatch, case):
     from scholarly_revision.workflows.agent_assisted_workflow import (
         AgentAssistedWorkflow, agent_import_pending,
