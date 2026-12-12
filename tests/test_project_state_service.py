@@ -100,7 +100,6 @@ def test_direct_block_transition_does_not_bypass_required_blocker(tmp_path):
 
 
 @pytest.mark.parametrize('operation', ['transition', 'block', 'record_event'])
-@pytest.mark.parametrize('operation', ['transition', 'block', 'record_event'])
 def test_interrupted_timeline_publication_rolls_back_to_last_audited_state(
         tmp_path: Path, monkeypatch, operation: str) -> None:
     service = ProjectStateService(tmp_path)
