@@ -27,7 +27,9 @@ from scholarly_revision.services.agent_context_service import validate_memory_co
 from scholarly_revision.services.agent_dependencies import prerequisite_runs, validate_prerequisite_snapshot
 from scholarly_revision.ui.i18n import is_rtl
 from scholarly_revision.ui.state import redact_exception
-from scholarly_revision.workflows.agent_assisted_workflow import AgentAssistedWorkflow, agent_import_pending
+from scholarly_revision.workflows.agent_assisted_workflow import (
+    APPEND_IMPORT_TYPES, AgentAssistedWorkflow, agent_import_pending,
+)
 
 _ACTIVE = {
     AgentTaskStatus.QUEUED, AgentTaskStatus.RUNNING, AgentTaskStatus.COMPLETED_RAW,
@@ -471,6 +473,17 @@ def render(orchestrator, project_root, actor) -> None:
                     'ورود قبلی خروجی عامل نیازمند تطبیق دستی است؛ اجرای مجدد مسدود است.'
                     if fa else 'A previous agent import requires manual reconciliation; replay is blocked.'
                 )
+            if import_pending and task.task_type in APPEND_IMPORT_TYPES:
+                if st.button(
+                    'بررسی و تکمیل ورود ناقص بدون تکرار' if fa else 'Verify and finish interrupted append',
+                    disabled=task.status is not AgentTaskStatus.APPROVED or not actor.strip(),
+                    key=f'reconcile_append_{task_id}',
+                ):
+                    try:
+                        AgentAssistedWorkflow(root, orchestrator).recover_append_import(task_id, actor=actor)
+                        st.rerun(scope='fragment')
+                    except Exception as exc:
+                        st.error(redact_exception(exc))
             split_gap_status = (
                 task.task_type is AgentTaskType.GAP_ANALYSIS
                 and task.status is AgentTaskStatus.APPROVED

@@ -19,6 +19,13 @@ from scholarly_revision.services.gap_analysis_service import read_json, write_js
 from scholarly_revision.services.orchestrator_service import OrchestratorService
 from scholarly_revision.services.project_state_service import ProjectStateService
 
+APPEND_IMPORT_TYPES = frozenset({
+    AgentTaskType.GENERAL_RESEARCH_NOTE,
+    AgentTaskType.REFERENCE_NEED_ANALYSIS,
+    AgentTaskType.SEMANTIC_QA_REVIEW,
+})
+
+
 def agent_import_pending(project_root: str | Path) -> bool:
     """An unresolved non-gap import is a project-wide replay fence."""
     path = Path(project_root).expanduser().resolve() / 'audit' / 'agent_import.pending.json'
@@ -80,7 +87,7 @@ class AgentAssistedWorkflow:
             staged, count, message = self._gap_retry_or_stage(task, run, snapshot, actor)
             self.tasks.mark_imported(task_id, actor=actor)
         else:
-            pending = self._begin_import_fence(task, run, snapshot)
+            pending = self._begin_import_fence(task, run, snapshot, actor)
             # Do not clear the fence in finally: a handler or status write may
             # have succeeded immediately before an exception or process exit.
             staged, count, message = handlers[task.task_type](task, output, actor)
@@ -91,7 +98,7 @@ class AgentAssistedWorkflow:
             staged=staged, record_count=count, message=message,
         )
 
-    def _begin_import_fence(self, task, run, snapshot) -> Path:
+    def _begin_import_fence(self, task, run, snapshot, actor: str) -> Path:
         state = self.state.load()
         events = self.state.timeline()
         if (
@@ -115,7 +122,7 @@ class AgentAssistedWorkflow:
             raise ValueError('pending agent import requires manual reconciliation; no replay permitted') from exc
         with os.fdopen(descriptor, 'w', encoding='utf-8', newline='\n') as stream:
             json.dump({
-                'schema_version': 1, 'project_id': task.project_id,
+                'schema_version': 2, 'project_id': task.project_id, 'actor': actor,
                 'task_id': task.task_id, 'run_id': run.run_id,
                 'task_type': task.task_type.value, 'output_fingerprint': snapshot.fingerprint,
                 'prior_audit_sequence': state.sequence,
@@ -153,6 +160,93 @@ class AgentAssistedWorkflow:
         self.state._validate_project_path(path)
         path.unlink()
         self.state._fsync_directory(path.parent)
+
+    def _append_receipt(self, task, path: Path) -> dict:
+        run = self.registry.load_run(task.active_run_id)
+        snapshot = validated_output_snapshot(
+            self.registry, task, run, require_approval=True,
+        )
+        return {
+            'run_id': run.run_id, 'review_fingerprint': snapshot.fingerprint,
+            'destination_sha256': scoped_artifact_sha256(self.root, path),
+        }
+
+    def recover_append_import(self, task_id: str, *, actor: str) -> AgentImportResult:
+        """Finish a verified append whose handler and audit succeeded; never replay it."""
+        actor = actor.strip()
+        if not actor:
+            raise ValueError('a named author is required for import reconciliation')
+        with self.registry.lock('project-agent-import'):
+            task = self.registry.load_task(task_id)
+            if task.task_type not in APPEND_IMPORT_TYPES:
+                raise ValueError('this import type requires manual reconciliation')
+            if task.status is not AgentTaskStatus.APPROVED or not task.active_run_id:
+                raise ValueError('reconciliation requires an approved task with uncommitted import status')
+            run = self.registry.load_run(task.active_run_id)
+            snapshot = validated_output_snapshot(self.registry, task, run, require_approval=True)
+            marker_path = self.root / 'audit' / 'agent_import.pending.json'
+            marker_hash = scoped_artifact_sha256(self.root, marker_path)
+            marker = read_json(marker_path)
+            if not isinstance(marker, dict):
+                raise ValueError('pending import marker is inconsistent')
+            prior = marker.get('prior_audit_sequence')
+            expected = {
+                'schema_version': 2, 'project_id': task.project_id, 'actor': actor,
+                'task_id': task.task_id, 'run_id': run.run_id,
+                'task_type': task.task_type.value, 'output_fingerprint': snapshot.fingerprint,
+                'prior_audit_sequence': prior,
+            }
+            if marker != expected or type(prior) is not int or prior < 0:
+                raise ValueError('pending import marker or actor is inconsistent')
+            if task.task_type is AgentTaskType.SEMANTIC_QA_REVIEW:
+                path = self.root / 'audit' / 'semantic_qa_findings.json'
+                key, event_type = 'findings', 'AGENT_SEMANTIC_QA_IMPORTED'
+            else:
+                path = self.root / 'working' / 'agent_research_notes.json'
+                key = 'reference_needs' if task.task_type is AgentTaskType.REFERENCE_NEED_ANALYSIS else 'notes'
+                event_type = 'AGENT_RESEARCH_OUTPUT_IMPORTED'
+            digest = scoped_artifact_sha256(self.root, path)
+            count = len(snapshot.data[key])
+            payload = read_json(path)
+            records = payload.get(key) if isinstance(payload, dict) else None
+            if (not isinstance(records, list) or len(records) < count
+                    or (count and records[-count:] != snapshot.data[key])):
+                raise ValueError('destination records differ from the approved append')
+            state = self.state.load()
+            events = self.state.timeline()
+            if (
+                state.project_id != task.project_id or state.sequence != prior + 1
+                or len(events) != state.sequence + 1
+                or any(event.sequence != i or event.project_id != state.project_id
+                       for i, event in enumerate(events))
+                or events[-1].to_state is not state.state
+                or events[-1].timestamp != state.updated_at
+                or self.state.transaction_path.exists()
+            ):
+                raise ValueError('exact handler audit sequence required; manual reconciliation')
+            receipt = events[-1]
+            if (
+                receipt.event_type != event_type or receipt.actor != actor
+                or receipt.action != 'import_approved_agent_output'
+                or receipt.details != {
+                    'task_id': task.task_id, 'task_type': task.task_type.value,
+                    'record_count': count, 'run_id': run.run_id,
+                    'review_fingerprint': snapshot.fingerprint, 'destination_sha256': digest,
+                }
+            ):
+                raise ValueError('exact append audit receipt required; manual reconciliation')
+            if (scoped_artifact_sha256(self.root, marker_path) != marker_hash
+                    or scoped_artifact_sha256(self.root, path) != digest):
+                raise ValueError('import evidence changed during reconciliation')
+            self.tasks.mark_imported(task_id, actor=actor)
+            if scoped_artifact_sha256(self.root, path) != digest:
+                raise ValueError('destination changed during reconciliation; pending marker retained')
+            self._finish_import_fence(marker_path, task, run, actor)
+            return AgentImportResult(
+                task_id=task_id, task_type=task.task_type.value,
+                imported=True, staged=False, record_count=count,
+                message='Existing audited append reconciled without replaying records.',
+            )
 
     def _comments(self, task, output, actor):
         path = self.root / 'working' / 'reviewer_comments.json'
@@ -439,7 +533,8 @@ class AgentAssistedWorkflow:
         }
         current['findings'].extend(output['findings'])
         write_json(path, current)
-        self._event('AGENT_SEMANTIC_QA_IMPORTED', actor, task, len(output['findings']))
+        self._event('AGENT_SEMANTIC_QA_IMPORTED', actor, task, len(output['findings']),
+                    extra=self._append_receipt(task, path))
         return False, len(output['findings']), 'Semantic findings recorded separately from deterministic QA.'
 
     def _notes(self, task, output, actor):
@@ -448,7 +543,8 @@ class AgentAssistedWorkflow:
         current = read_json(path) if path.is_file() else {'reference_needs': [], 'notes': []}
         current[key].extend(output[key])
         write_json(path, current)
-        self._event('AGENT_RESEARCH_OUTPUT_IMPORTED', actor, task, len(output[key]))
+        self._event('AGENT_RESEARCH_OUTPUT_IMPORTED', actor, task, len(output[key]),
+                    extra=self._append_receipt(task, path))
         return False, len(output[key]), 'Approved research notes imported; no manuscript text changed.'
 
     def _event(self, event_type, actor, task, count, *, extra=None):

@@ -1171,3 +1171,67 @@ def test_non_gap_import_fence_is_not_created_for_stale_context(project):
             task.task_id, actor='Synthetic Author')
     assert not agent_import_pending(project)
     assert not (project / 'working' / 'agent_research_notes.json').exists()
+
+
+@pytest.mark.parametrize('case', ['exact', 'changed_destination', 'changed_source',
+                                  'wrong_actor', 'missing_receipt', 'legacy_marker',
+                                  'changed_output', 'later_event'])
+def test_recover_audited_append_without_replaying_records(project, monkeypatch, case):
+    from scholarly_revision.workflows.agent_assisted_workflow import (
+        AgentAssistedWorkflow, agent_import_pending,
+    )
+    from scholarly_revision.services.project_state_service import ProjectStateService
+    service, task, run = _approved_research_note(project)
+    actor = 'Synthetic Author'
+    orchestrator = OrchestratorService(project.parent)
+    initial = AgentAssistedWorkflow(project, orchestrator)
+    def stop(*args, **kwargs):
+        raise OSError('synthetic interruption')
+    if case == 'missing_receipt':
+        monkeypatch.setattr(initial, '_event', stop)
+    else:
+        monkeypatch.setattr(initial.tasks, 'mark_imported', stop)
+    with pytest.raises(OSError, match='synthetic interruption'):
+        initial.import_approved_output(task.task_id, actor=actor)
+    marker = project / 'audit' / 'agent_import.pending.json'
+    destination = project / 'working' / 'agent_research_notes.json'
+    source = project / 'working' / 'reviewer_comments.json'
+    output = service.registry.run_dir(run.run_id) / 'validated_output.json'
+    if case == 'changed_destination':
+        destination.write_bytes(destination.read_bytes() + b' ')
+    elif case == 'changed_source':
+        source.write_bytes(source.read_bytes() + b' ')
+    elif case == 'wrong_actor':
+        actor = 'Other Synthetic Author'
+    elif case == 'legacy_marker':
+        payload = json.loads(marker.read_bytes())
+        payload['schema_version'] = 1
+        payload.pop('actor')
+        marker.write_text(json.dumps(payload), encoding='utf-8')
+    elif case == 'changed_output':
+        output.write_bytes(output.read_bytes() + b' ')
+    elif case == 'later_event':
+        ProjectStateService(project).record_event(
+            event_type='SYNTHETIC_LATER_EVENT', action='test', actor=actor,
+        )
+    before = destination.read_bytes()
+    fresh = AgentAssistedWorkflow(project, orchestrator)
+    if case == 'exact':
+        assert fresh.recover_append_import(task.task_id, actor=actor).imported
+        assert service.registry.load_task(task.task_id).status is AgentTaskStatus.IMPORTED
+        assert not agent_import_pending(project)
+        with pytest.raises(ValueError):
+            fresh.recover_append_import(task.task_id, actor=actor)
+        events = ProjectStateService(project).timeline()
+        assert sum(e.event_type == 'AGENT_RESEARCH_OUTPUT_IMPORTED' for e in events) == 1
+        assert sum(e.event_type == 'AGENT_OUTPUT_IMPORTED' for e in events) == 1
+    else:
+        tracked = (marker, fresh.state.timeline_path, service.registry.task_path(task.task_id))
+        prior = {p: p.read_bytes() for p in tracked}
+        with pytest.raises((ValueError, PermissionError)):
+            fresh.recover_append_import(task.task_id, actor=actor)
+        assert agent_import_pending(project)
+        assert all(p.read_bytes() == value for p, value in prior.items())
+        assert service.registry.load_task(task.task_id).status is AgentTaskStatus.APPROVED
+    assert destination.read_bytes() == before
+    assert len(json.loads(before)['notes']) == 1
