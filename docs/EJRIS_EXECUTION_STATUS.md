@@ -245,3 +245,8 @@ Eight synthetic cases exercise the note lane: valid recovery, altered destinatio
 ## M2 — recovery coverage expanded to all append lanes
 
 The next exact-SHA regression increment extends the evidence-bound recovery tests beyond general research notes. Synthetic failure-injection tests now exercise both reference-need analysis and semantic-QA findings, each in a successful no-replay recovery and a tampered-destination rejection case. The tests verify that successful reconciliation changes only task/run completion state and clears the marker, while tampered destinations retain the marker and approved task status. No real manuscript, provider, or scientific evidence is used. Exact-SHA CI pending.
+
+
+## CI repair — distinguish altered append bytes from missing audit receipt
+
+The first exact-SHA run for `0cc55c0` found two expected tamper-case assertion mismatches (Python 3.12: 530 passed, 2 failed). The recovery guard correctly rejected the altered destination because its byte digest no longer matched the recorded append receipt, but the diagnostic was the broader exact-receipt message. Split out the destination-digest check and assert its explicit fail-closed diagnostic. No guard is weakened; the changed artifact remains unreconciled and the marker remains in place. Python 3.11 and Chromium were still running when this repair was prepared; their exact-SHA outcomes must be inspected separately. New exact-SHA CI pending.

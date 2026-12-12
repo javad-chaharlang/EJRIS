@@ -225,6 +225,8 @@ class AgentAssistedWorkflow:
             ):
                 raise ValueError('exact handler audit sequence required; manual reconciliation')
             receipt = events[-1]
+            if receipt.details.get('destination_sha256') != digest:
+                raise ValueError('destination artifact digest changed; manual reconciliation')
             if (
                 receipt.event_type != event_type or receipt.actor != actor
                 or receipt.action != 'import_approved_agent_output'

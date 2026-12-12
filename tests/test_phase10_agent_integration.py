@@ -1247,7 +1247,7 @@ def test_recover_reference_and_semantic_qa_appends_without_replay(
     before = destination.read_bytes()
     fresh = AgentAssistedWorkflow(project, orchestrator)
     if tamper:
-        with pytest.raises(ValueError, match='destination records differ|destination changed'):
+        with pytest.raises(ValueError, match='destination records differ|destination changed|destination artifact digest changed'):
             fresh.recover_append_import(task.task_id, actor=actor)
         assert agent_import_pending(project)
         assert service.registry.load_task(task.task_id).status is AgentTaskStatus.APPROVED
