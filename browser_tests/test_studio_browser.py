@@ -116,6 +116,10 @@ def test_browser_workspace_language_and_restart(studio):
                     page.screenshot(path=str(folder / 'dashboard-en.png'), full_page=True, animations='disabled')
                 sidebar.get_by_role('radio', name='فارسی').click()
                 expect(page.get_by_text('استودیوی بازنگری علمی', exact=False).first).to_be_visible(timeout=30000)
+                expect(field).to_have_css('direction', 'ltr')
+                expect(field).to_have_css('text-align', 'left')
+                path_value = page.locator('bdi[dir="ltr"]').filter(has_text='private-workspace')
+                expect(path_value).to_be_visible()
                 expect(page.get_by_text('Anonymous synthetic manuscript', exact=True).first).to_be_visible()
                 # Streamlit applies rerun deltas incrementally: translated tiles can
                 # arrive while the previous dashboard is still being replaced.

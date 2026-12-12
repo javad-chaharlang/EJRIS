@@ -202,3 +202,12 @@ Add a persistent workspace lock file using OS advisory locking (`flock` on POSIX
 ## CI repair — project-state concurrency gate
 
 The first exact-commit run for `62f0ea9` exposed two issues. The separate-process test used Python `spawn`, which is incompatible with the repository's wrapped pytest entrypoint; it now uses a small child interpreter and filesystem handshakes. A final-release fault-injection test also revealed that a mocked/failed audit append could return without writing while the state service cleared its pending journal. The writer now rereads the timeline and retains the journal unless the exact event is present. The release regression now asserts that the audit gap remains pending and the project cannot advance. No recovery is inferred and no approval is synthesized. The original 513-test run had 511 passes and two failures; the next exact-SHA CI must pass both Python versions, browser, wheel and history checks before this lock increment is accepted.
+
+
+## M0 concurrency gate — exact-SHA acceptance
+
+The repair commit `e7a3da2` passed both push and PR workflows on the exact head: Python 3.11 and 3.12 regressions, Chromium browser suite, Linux and Windows installed-wheel smoke, and public-history hygiene. The process-exclusion test now uses a child interpreter; stale simultaneous transitions are rejected; a silent/missing audit append retains the pending journal and prevents project progression. The process lock is released by the operating system on process exit; it is not an age-expiring lock file. This closes the scoped project-state concurrency increment, not a global lock for DOCX/workbook/artifact writers.
+
+## M3 visual QA — isolate workspace paths in RTL interfaces
+
+Inspection of the synthetic desktop, narrow and dark Persian dashboard screenshots showed that local filesystem paths inherited RTL direction in both the sidebar workspace input and project-context metadata. The path could appear visually reordered/truncated even though the stored path was correct. Apply explicit LTR direction/alignment to workspace path inputs and isolate the displayed path in a `bdi dir="ltr"` element while retaining the surrounding localized text direction. Add Chromium assertions for computed input direction/alignment and visible isolated path. No workspace value, path, privacy, or navigation behavior changes. New exact-SHA CI pending; dark-mode review of all workflow pages and full private pilot remain open.

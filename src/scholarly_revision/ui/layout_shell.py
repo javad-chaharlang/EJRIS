@@ -187,9 +187,12 @@ def render_project_context(project_root: str, orchestrator: Any) -> None:
         st.markdown(f'**{next_label}:** {next_value}')
         modified_label = t('last_modified', st.session_state)
         workspace_label = t('workspace_root', st.session_state)
-        st.caption(
-            f'{modified_label}: {modified:%Y-%m-%d %H:%M} | '
-            f'{workspace_label}: {abbreviate_path(root)}'
+        st.html(
+            '<div dir="auto" style="font-size:0.8rem;line-height:1.5;opacity:0.72">'
+            f'<span>{escape(modified_label)}: {modified:%Y-%m-%d %H:%M} | '
+            f'{escape(workspace_label)}: </span>'
+            f'<bdi dir="ltr">{escape(abbreviate_path(root))}</bdi>'
+            '</div>'
         )
 
 

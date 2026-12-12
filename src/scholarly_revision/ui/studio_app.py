@@ -106,6 +106,13 @@ def _resolve_context() -> tuple[Any | None, Any | None, str, str | None]:
 
 
 def _render_context(service: Any, selected: Any, error: str | None) -> None:
+    st.html(\"\"\"<style>
+    .st-key-global_workspace input,
+    .st-key-new_project_workspace_widget input {
+        direction: ltr !important;
+        text-align: left !important;
+    }
+    </style>\"\"\")
     state = st.session_state
     st.sidebar.markdown(f"### {t('project_context', state)}")
     # Canonical values survive even if Streamlit discards a page-scoped widget.
