@@ -3,6 +3,8 @@ from pathlib import Path
 from hashlib import sha256
 from tempfile import TemporaryDirectory
 import streamlit as st
+from scholarly_revision.services.response_only_service import has_response_only_plan
+from scholarly_revision.ui.pages.response_only_v9 import phrase
 from scholarly_revision.models.agent_context import ContextPolicy
 from scholarly_revision.models.agent_task import AgentTaskType
 from scholarly_revision.ui.agent_controls import render_agent_task_launcher
@@ -19,20 +21,23 @@ def render(orchestrator, project_root, actor) -> None:
                 icon=':material/fact_check:')
     state_banner(orchestrator, project_root); root = Path(project_root)
     allowed = orchestrator.available_actions(root)
-    if st.button('Run deterministic scientific QA', type='primary', icon=':material/play_arrow:',
+    response_only = has_response_only_plan(root)
+    label = phrase('Run deterministic scientific QA', 'اجرای کنترل کیفیت علمی قطعی') if response_only else 'Run deterministic scientific QA'
+    if st.button(label, type='primary', icon=':material/play_arrow:',
                  disabled=not allowed['run_scientific_qa']):
         try:
             with st.status('Running local deterministic auditors...', expanded=True):
                 orchestrator.run_scientific_qa(root, actor=actor)
             st.success('Scientific QA completed without external requests.'); st.rerun()
         except Exception as exc: st.error(redact_exception(exc))
-    render_agent_task_launcher(
-        root, actor, task_type=AgentTaskType.SEMANTIC_QA_REVIEW,
-        label='Run optional Semantic QA with Codex',
-        purpose='Review supplied QA and result records for semantic concerns; deterministic QA remains primary.',
-        key='agent_semantic_qa', context_policy=ContextPolicy.RESULTS_CONTEXT,
-    )
-    st.caption('Semantic findings use a separate optional lane and never replace deterministic findings.')
+    if not response_only:
+        render_agent_task_launcher(
+            root, actor, task_type=AgentTaskType.SEMANTIC_QA_REVIEW,
+            label='Run optional Semantic QA with Codex',
+            purpose='Review supplied QA and result records for semantic concerns; deterministic QA remains primary.',
+            key='agent_semantic_qa', context_policy=ContextPolicy.RESULTS_CONTEXT,
+        )
+        st.caption('Semantic findings use a separate optional lane and never replace deterministic findings.')
     report = load_json(root / 'audit' / 'scientific_qa_report.json', {})
     if not report: empty_state('No QA report', 'Apply verified revisions, then run the audit.'); return
     current = manuscript_report_current(root, report)

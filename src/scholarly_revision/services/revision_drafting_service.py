@@ -51,6 +51,10 @@ def load_project_revision_sources(
     if not isinstance(plan, dict) or not isinstance(plan.get('actions'), list):
         raise ValueError('revision_plan.json must contain an actions list')
     actions = [RevisionAction.model_validate(item) for item in plan['actions']]
+    response_only_receipt = root / 'audit' / 'response_only_plan_approval.json'
+    if (response_only_receipt.exists() or response_only_receipt.is_symlink()
+            or any(action.change_type.value == 'RESPONSE_ONLY' for action in actions)):
+        raise ValueError('response-only plan cannot authorize a manuscript edit workflow')
     structure = read_json(root / 'working' / 'manuscript_structure.json')
     if not isinstance(structure, dict) or not isinstance(structure.get('elements'), list):
         raise ValueError('manuscript_structure.json must contain structural elements')

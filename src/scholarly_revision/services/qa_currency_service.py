@@ -6,6 +6,8 @@ from typing import Any
 
 from scholarly_revision.services.config_loader import load_project_manifest
 from scholarly_revision.services.project_workspace import sha256_file
+from scholarly_revision.services.response_only_application_service import INTENT_FILE, VERIFICATION_FILE, verify_response_only_outputs
+from scholarly_revision.services.response_only_service import RESPONSES_RECEIPT, has_response_only_plan
 
 
 def _safe_path(root: Path, path: Path) -> Path:
@@ -34,6 +36,13 @@ def qa_project_source_hashes(project_root: str | Path) -> dict[str, str]:
         'manifest': root / 'config' / 'project_manifest.yaml',
         'evidence_records': root / 'working' / 'evidence_records.json',
     }
+    if has_response_only_plan(root):
+        verify_response_only_outputs(root)
+        paths.update({
+            'response_only_w06_approval': root / 'audit' / RESPONSES_RECEIPT,
+            'response_only_intent': root / INTENT_FILE,
+            'response_only_verification': root / VERIFICATION_FILE,
+        })
     manifest = _safe_path(root, paths['manifest'])
     if manifest.is_file():
         inputs = load_project_manifest(manifest).input_files

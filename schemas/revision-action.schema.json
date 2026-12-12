@@ -13,6 +13,7 @@
     },
     "ChangeType": {
       "enum": [
+        "RESPONSE_ONLY",
         "ADDITION",
         "REWRITE",
         "DELETION",

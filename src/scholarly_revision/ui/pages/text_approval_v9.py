@@ -5,6 +5,8 @@ from hashlib import sha256
 from html import escape
 
 import streamlit as st
+from scholarly_revision.services.response_only_service import has_response_only_plan
+from scholarly_revision.ui.pages.response_only_v9 import render_response_only_text
 
 from scholarly_revision.models.agent_context import ContextPolicy
 from scholarly_revision.models.agent_task import AgentTaskType
@@ -47,6 +49,9 @@ def render(orchestrator, project_root, actor) -> None:
     )
     state_banner(orchestrator, project_root)
     root = Path(project_root)
+    if has_response_only_plan(root):
+        render_response_only_text(orchestrator, root, actor)
+        return
     entries = load_json(
         root / 'working' / 'revision_drafts.json', {'drafts': []}
     ).get('drafts', [])

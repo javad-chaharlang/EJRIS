@@ -162,6 +162,7 @@ class HighlightColor(StringEnum):
 
 
 class ChangeType(StringEnum):
+    RESPONSE_ONLY = 'RESPONSE_ONLY'
     ADDITION = 'ADDITION'
     REWRITE = 'REWRITE'
     DELETION = 'DELETION'

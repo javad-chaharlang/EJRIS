@@ -3,6 +3,8 @@ from pathlib import Path
 from hashlib import sha256
 from tempfile import TemporaryDirectory
 import streamlit as st
+from scholarly_revision.services.response_only_service import has_response_only_plan
+from scholarly_revision.ui.pages.response_only_v9 import render_response_only_letter
 from scholarly_revision.models.agent_context import ContextPolicy
 from scholarly_revision.models.agent_task import AgentTaskType
 from scholarly_revision.ui.agent_controls import render_agent_task_launcher
@@ -14,6 +16,9 @@ def render(orchestrator, project_root, actor) -> None:
     page_header('Response Letter Center', 'Point-by-point response workspace linked to verified manuscript changes.',
                 icon=':material/draft:')
     state_banner(orchestrator, project_root); root = Path(project_root)
+    if has_response_only_plan(root):
+        render_response_only_letter(orchestrator, root, actor)
+        return
     allowed = orchestrator.available_actions(root)
     scope = sha256(str(root.resolve()).encode()).hexdigest()[:16]
     with st.container(horizontal=True):

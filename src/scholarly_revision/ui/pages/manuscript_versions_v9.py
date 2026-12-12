@@ -2,6 +2,8 @@ from __future__ import annotations
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import streamlit as st
+from scholarly_revision.services.response_only_service import has_response_only_plan
+from scholarly_revision.ui.pages.response_only_v9 import render_response_only_versions
 from scholarly_revision.ui.components.studio import download, empty_state, load_json, page_header, state_banner
 from scholarly_revision.ui.project_data import read_versions
 from scholarly_revision.ui.state import redact_exception, save_uploaded_file
@@ -10,6 +12,9 @@ def render(orchestrator, project_root, actor) -> None:
     page_header('Manuscript Versions', 'Immutable source, backup, highlighted, and clean document lineage.',
                 icon=':material/history:')
     state_banner(orchestrator, project_root); root = Path(project_root)
+    if has_response_only_plan(root):
+        render_response_only_versions(orchestrator, root, actor)
+        return
     allowed = orchestrator.available_actions(root)
     with st.container(horizontal=True):
         if st.button('Prepare draft package', icon=':material/package_2:', disabled=not allowed['prepare_revision_drafts']):

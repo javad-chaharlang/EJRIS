@@ -45,8 +45,18 @@ from scholarly_revision.services.real_project_checklist_service import (
     RealProjectChecklistService,
 )
 from scholarly_revision.services.qa_report_service import apply_qa_decisions, verify_qa_resolutions
+from scholarly_revision.services.qa_currency_service import qa_report_current
+from scholarly_revision.services.response_verification_service import response_report_current
 from scholarly_revision.services.response_letter_service import load_response_sources
+from scholarly_revision.services.response_only_service import (
+    RESPONSES_FILE, RESPONSES_RECEIPT, REVIEW_FILE, approve_response_only_exact_responses,
+    build_response_only_review, has_response_only_plan, pin_response_only_plan,
+    prepare_response_only_exact_responses, prepare_response_only_review,
+)
 from scholarly_revision.services.revision_drafting_service import load_project_revision_sources
+from scholarly_revision.services.response_only_application_service import (
+    APPROVAL_EVENT, apply_response_only_outputs, response_only_approval_logged, verify_response_only_outputs,
+)
 from scholarly_revision.services.revision_text_approval_service import (
     record_revision_text_decision,
 )
@@ -104,6 +114,10 @@ ACTION_STATES: dict[str, set[ProjectState]] = {
     'import_gap_analysis': {ProjectState.GAP_ANALYSIS_PENDING},
     'record_plan_decision': {ProjectState.PLAN_APPROVAL, ProjectState.BLOCKED},
     'prepare_revision_drafts': {ProjectState.REVISION_DRAFTING},
+    'prepare_response_only_review': {ProjectState.REVISION_DRAFTING},
+    'prepare_response_only_exact_responses': {ProjectState.TEXT_APPROVAL},
+    'approve_response_only_exact_responses': {ProjectState.TEXT_APPROVAL},
+    'apply_response_only_outputs': {ProjectState.TEXT_APPROVAL, ProjectState.REVISION_APPLICATION},
     'import_revision_drafts': {ProjectState.REVISION_DRAFTING},
     'import_text_decisions': {ProjectState.TEXT_APPROVAL},
     'prepare_comment_approval': {ProjectState.TEXT_APPROVAL},
@@ -165,6 +179,18 @@ class OrchestratorService:
                     f'action {action} cannot resolve blockers from '
                     f'{current.blocked_from.value if current.blocked_from else UNKNOWN}'
                 )
+        if action in {'prepare_revision_drafts', 'import_revision_drafts', 'import_text_decisions',
+                      'prepare_comment_approval', 'record_comment_approval', 'apply_revisions'} \
+                and has_response_only_plan(root):
+            raise ValueError('response-only plan cannot authorize a manuscript edit workflow')
+        if action in {'prepare_response', 'generate_response', 'verify_response',
+                      'prepare_visual_qa', 'record_visual_qa'} and has_response_only_plan(root):
+            if not qa_report_current(root, read_json(root / 'audit' / 'scientific_qa_report.json')):
+                raise ValueError('response-only workflow requires current scientific QA')
+            if action in {'prepare_visual_qa', 'record_visual_qa'} and not response_report_current(
+                root, read_json(root / 'audit' / 'response_verification_report.json')
+            ):
+                raise ValueError('response-only visual review requires current response verification')
         return root, states
 
     @staticmethod
@@ -284,6 +310,26 @@ class OrchestratorService:
         actions['prepare_gap_analysis'] &= not (
             root / 'working' / 'gap_analysis_template.json'
         ).exists()
+        response_only = has_response_only_plan(root)
+        actions['prepare_response_only_review'] &= response_only
+        response_review = response_only and (root / 'working' / REVIEW_FILE).is_file()
+        responses = response_review and (root / 'working' / RESPONSES_FILE).is_file()
+        response_receipt = root / 'audit' / RESPONSES_RECEIPT
+        receipt_exists = response_receipt.exists() or response_receipt.is_symlink()
+        approval_logged = False
+        if responses and receipt_exists and not response_receipt.is_symlink():
+            receipt_actor = read_json(response_receipt).get('actor')
+            approval_logged = isinstance(receipt_actor, str) and response_only_approval_logged(
+                root, sha256_file(response_receipt), receipt_actor,
+            )
+        actions['prepare_response_only_exact_responses'] &= response_review and not receipt_exists
+        actions['apply_response_only_outputs'] &= responses and approval_logged
+        actions['approve_response_only_exact_responses'] &= responses and not approval_logged
+        if response_only:
+            for action in ('prepare_revision_drafts', 'import_revision_drafts',
+                           'import_text_decisions', 'prepare_comment_approval',
+                           'record_comment_approval', 'apply_revisions'):
+                actions[action] = False
         actions['prepare_revision_drafts'] &= not (
             root / 'working' / 'revision_draft_template.json'
         ).exists()
@@ -392,6 +438,11 @@ class OrchestratorService:
             modified_action_text=modified_action_text,
             evidence_request=evidence_request,
         )
+        response_only = has_response_only_plan(root)
+        if response_only and plan.get('approval_gate_status') == 'APPROVED':
+            if not actor.strip():
+                raise ValueError('response-only plan requires a named researcher')
+            build_response_only_review(root, candidate_plan=plan)
         write_json(plan_path, plan)
         comments = [ReviewerComment.model_validate(item) for item in read_json(
             root / 'working' / 'reviewer_comments.json'
@@ -404,6 +455,8 @@ class OrchestratorService:
             root / 'outputs' / 'Revision_Master.xlsx', comments,
             assessments, actions, str(plan['approval_gate_status']),
         )
+        if response_only and plan.get('approval_gate_status') == 'APPROVED':
+            pin_response_only_plan(root, actor=actor)
         states.record_event(
             event_type='PLAN_DECISION_RECORDED', action='record_plan_decision',
             actor=actor, details={'action_id': action_id,
@@ -423,6 +476,63 @@ class OrchestratorService:
                 action='evaluate_plan_approval', actor=actor,
             ))
         return states.load()
+
+    def prepare_response_only_review(self, project_root: str | Path, *, actor: str) -> Path:
+        root, states = self._require(project_root, 'prepare_response_only_review')
+        if not actor.strip():
+            raise ValueError('response-only review preparation requires a named researcher')
+        path = prepare_response_only_review(root)
+        self._sync(states.transition(
+            ProjectState.TEXT_APPROVAL, action='prepare_response_only_review', actor=actor,
+            details={'mode': 'RESPONSE_ONLY', 'review_sha256': sha256_file(path),
+                     'approval_granted': False},
+        ))
+        return path
+
+    def prepare_response_only_exact_responses(
+        self, project_root: str | Path, *, responses: dict[str, str], actor: str,
+        replace_reviewed_sha256: str | None = None,
+    ) -> Path:
+        root, _ = self._require(project_root, 'prepare_response_only_exact_responses')
+        return prepare_response_only_exact_responses(
+            root, responses=responses, actor=actor, replace_reviewed_sha256=replace_reviewed_sha256,
+        )
+
+    def approve_response_only_exact_responses(
+        self, project_root: str | Path, *, reviewed_sha256: str, actor: str,
+        decision_maker: str, rationale: str,
+    ) -> Path:
+        root, states = self._require(project_root, 'approve_response_only_exact_responses')
+        # Independent audit binding; this does not advance into document application or grant release.
+        path = approve_response_only_exact_responses(
+            root, reviewed_sha256=reviewed_sha256, actor=actor,
+            decision_maker=decision_maker, rationale=rationale,
+        )
+        digest = sha256_file(path)
+        if not response_only_approval_logged(root, digest, actor):
+            if any(e.event_type == APPROVAL_EVENT for e in states.timeline()):
+                raise ValueError('a different response-only response approval event already exists')
+            states.record_event(event_type=APPROVAL_EVENT, action='approve_response_only_exact_responses',
+                                actor=actor, details={'mode': 'RESPONSE_ONLY', 'approval_sha256': digest})
+        return path
+
+    def apply_response_only_outputs(self, project_root: str | Path, *, actor: str) -> Path:
+        root, states = self._require(project_root, 'apply_response_only_outputs')
+        path = apply_response_only_outputs(root, actor=actor)
+        report = verify_response_only_outputs(root)
+        details = {'mode': 'RESPONSE_ONLY', 'applied_change_count': 0,
+                   'output_verification_sha256': sha256_file(path),
+                   'source_document_sha256': report['source_document_sha256']}
+        if states.load().state is ProjectState.TEXT_APPROVAL:
+            self._sync(states.transition(
+                ProjectState.REVISION_APPLICATION, action='complete_response_only_application',
+                actor=actor, details=details,
+            ))
+        self._sync(states.transition(
+            ProjectState.SCIENTIFIC_QA, action='verify_response_only_outputs',
+            actor=actor, details=details,
+        ))
+        return path
 
     def prepare_revision_drafts(self, project_root: str | Path, *, actor: str) -> Any:
         root, states = self._require(project_root, 'prepare_revision_drafts')
@@ -627,6 +737,9 @@ class OrchestratorService:
 
     def run_scientific_qa(self, project_root: str | Path, *, actor: str) -> Any:
         root, states = self._require(project_root, 'run_scientific_qa')
+        response_only = has_response_only_plan(root)
+        if response_only:
+            verify_response_only_outputs(root)
         manifest = load_project_manifest(root / 'config' / 'project_manifest.yaml')
         resource = files('scholarly_revision').joinpath('scientific_qa_config.yaml')
         with as_file(resource) as config_path:
@@ -640,6 +753,8 @@ class OrchestratorService:
                 if manifest.input_files.reference_registry else None,
                 config_path=config_path,
             )
+        if response_only:
+            verify_response_only_outputs(root)
         if result.report.blocker_count:
             state = states.block(
                 [f'{result.report.blocker_count} unresolved scientific QA blocker(s)'],

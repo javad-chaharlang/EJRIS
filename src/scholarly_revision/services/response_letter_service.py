@@ -10,7 +10,7 @@ from typing import Any
 
 from scholarly_revision.models.enums import EvidenceStatus, ReviewerSource
 from scholarly_revision.models.response_package import (
-    EditorCoverLetter, LocationStatus, ResponseEntry, ResponsePackage, ResponseStatus,
+    CommentResolution, EditorCoverLetter, LocationStatus, ResponseEntry, ResponsePackage, ResponseStatus,
     ReviewerResponseSection,
 )
 from scholarly_revision.models.reviewer import (
@@ -21,6 +21,10 @@ from scholarly_revision.models.reviewer import (
 from scholarly_revision.models.revision_draft import ChangeRecord, RevisionDraft
 from scholarly_revision.services.config_loader import load_project_manifest
 from scholarly_revision.services.comment_approval_service import approved_response_map
+from scholarly_revision.services.response_only_application_service import (
+    INTENT_FILE, VERIFICATION_FILE, read_current_response_only_approval, verify_response_only_outputs,
+)
+from scholarly_revision.services.response_only_service import RESPONSES_RECEIPT, has_response_only_plan
 from scholarly_revision.services.gap_analysis_service import read_json, write_json
 from scholarly_revision.services.project_workspace import sha256_file
 from scholarly_revision.services.linked_support_service import evidence_records, reference_records, support_inventory
@@ -61,6 +65,13 @@ def response_source_hashes(root: Path) -> dict[str, str]:
         'clean_manuscript': root / 'outputs' / 'Revised_Manuscript_Clean.docx',
         'rendered_locations': root / 'audit' / 'rendered_location_metadata.json',
     }
+    if has_response_only_plan(root):
+        verify_response_only_outputs(root)
+        paths.update({
+            'response_only_w06_approval': root / 'audit' / RESPONSES_RECEIPT,
+            'response_only_w07_intent': root / INTENT_FILE,
+            'response_only_w07_verification': root / VERIFICATION_FILE,
+        })
     # Bind every candidate for the existing registry lookup, including absence.
     for directory in ('working', 'audit', 'config'):
         for name in ('evidence_registry.json', 'evidence_records.json',
@@ -161,6 +172,14 @@ def _location_for(change: ChangeRecord) -> list[str]:
     return list(dict.fromkeys(locations))
 
 
+def current_approved_response_map(root: Path) -> dict[str, str]:
+    if not has_response_only_plan(root):
+        return approved_response_map(root)
+    verify_response_only_outputs(root)
+    receipt, _ = read_current_response_only_approval(root)
+    return {r['comment_id']: r['exact_response'] for r in receipt['records']}
+
+
 def build_response_drafting_package(project_root: str | Path) -> dict[str, Any]:
     '''Create deterministic context with deliberately blank response prose.'''
 
@@ -171,7 +190,8 @@ def build_response_drafting_package(project_root: str | Path) -> dict[str, Any]:
     changes: list[ChangeRecord] = sources['changes']
     evidence = {str(item.get('evidence_id')): item for item in sources['evidence']}
     references = {str(item.get('reference_id')): item for item in sources['references']}
-    preapproved_responses = approved_response_map(root)
+    preapproved_responses = current_approved_response_map(root)
+    response_only = has_response_only_plan(root)
     entries = []
     for number, comment in enumerate(sources['comments'], start=1):
         linked_actions = [item for item in actions if comment.comment_id in item.comment_ids]
@@ -255,7 +275,7 @@ def build_response_drafting_package(project_root: str | Path) -> dict[str, Any]:
             ),
             'author_approved': comment.comment_id in preapproved_responses,
             'verification_notes': [],
-            'resolution': None,
+            'resolution': CommentResolution.FULLY_ADDRESSED.value if response_only else None,
             'author_justification': None,
         })
     package = {
@@ -311,7 +331,8 @@ def _strict_entries(
     changes = {item.change_id: item for item in sources['changes']}
     evidence = {str(item.get('evidence_id')): item for item in sources['evidence']}
     references = {str(item.get('reference_id')): item for item in sources['references']}
-    preapproved_responses = approved_response_map(sources['root'])
+    response_only = has_response_only_plan(sources['root'])
+    preapproved_responses = current_approved_response_map(sources['root'])
     entries = []
     for raw in raw_entries:
         model_data = {
@@ -327,6 +348,16 @@ def _strict_entries(
                 )
             model_data['author_approved'] = True
         entry = ResponseEntry.model_validate(model_data)
+        if response_only and (
+            approved_response is None
+            or entry.related_change_ids or entry.changes_made.strip() or entry.verified_locations
+            or entry.location_status is not LocationStatus.NOT_REQUIRED
+            or entry.resolution is not CommentResolution.FULLY_ADDRESSED
+            or set(entry.related_action_ids) != {
+                a.action_id for a in actions.values() if comment_id in a.comment_ids
+            }
+        ):
+            raise ValueError(f'{comment_id} response-only trace must identify its plan without claiming edits')
         comment = comments[entry.comment_id]
         if entry.exact_comment != comment.original_comment:
             raise ValueError(f'{entry.comment_id} exact reviewer comment was altered')
@@ -426,6 +457,13 @@ def import_response_draft(
         if change.verification_status == 'VERIFIED'
     })
     summary = [f'Applied and verified revisions are recorded in {name}.' for name in verified_sections]
+    if has_response_only_plan(root):
+        body = [
+            'We appreciate the Editor and reviewers for their careful assessment of the manuscript.',
+            'The point-by-point explanations below refer to the existing manuscript. No manuscript changes were made.',
+            'Both manuscript copies are byte-identical to the original.',
+        ]
+        summary = []
     hashes = response_source_hashes(root)
     package = ResponsePackage(
         generated_at=datetime.now(UTC),
@@ -437,6 +475,8 @@ def import_response_draft(
         summary_of_major_revisions=summary,
         sections=sections,
         closing_statement=(
+            'We respectfully submit this point-by-point explanation and the unchanged manuscript.'
+            if has_response_only_plan(root) else
             'We respectfully submit the revised manuscript and this point-by-point response for consideration.'
         ),
         package_status=ResponseStatus.DRAFTED,

@@ -11,8 +11,10 @@ from scholarly_revision.models.response_package import (
     CommentResolution, LocationStatus, ResponsePackage, ResponseStatus,
 )
 from scholarly_revision.services.gap_analysis_service import read_json, write_json
-from scholarly_revision.services.response_letter_service import load_response_sources, response_source_hashes, response_support_scope
-from scholarly_revision.services.comment_approval_service import approved_response_map
+from scholarly_revision.services.response_only_service import has_response_only_plan
+from scholarly_revision.services.response_letter_service import (
+    current_approved_response_map, load_response_sources, response_source_hashes, response_support_scope,
+)
 from scholarly_revision.services.project_workspace import sha256_file
 from scholarly_revision.tools.location_verifier import verify_locations
 from scholarly_revision.tools.response_docx_builder import response_docx_entry_records
@@ -92,8 +94,9 @@ def verify_response_package(
     issues: list[dict[str, Any]] = []
     current_hashes = response_source_hashes(root)
     stale = response.source_hashes != current_hashes
+    response_only = has_response_only_plan(root)
     try:
-        preapproved = approved_response_map(root)
+        preapproved = current_approved_response_map(root)
         approval_error = False
     except (ValueError, OSError):
         preapproved = {}
@@ -124,6 +127,17 @@ def verify_response_package(
                 _issue(issues, 'STALE_APPROVAL', entry.comment_id, 'Current comment approval or linked support is invalid.')
             if entry.comment_id in preapproved and entry.author_response != preapproved[entry.comment_id]:
                 _issue(issues, 'APPROVED_RESPONSE_CHANGED', entry.comment_id, 'Response differs from the exact researcher-approved wording.')
+            if response_only and (
+                entry.comment_id not in preapproved or not entry.author_approved
+                or entry.related_change_ids or entry.changes_made.strip() or entry.verified_locations
+                or entry.location_status is not LocationStatus.NOT_REQUIRED
+                or entry.resolution is not CommentResolution.FULLY_ADDRESSED
+                or set(entry.related_action_ids) != {
+                    a.action_id for a in actions.values() if entry.comment_id in a.comment_ids
+                }
+            ):
+                _issue(issues, 'INVALID_RESPONSE_ONLY_TRACE', entry.comment_id,
+                       'Response-only record must preserve its exact approved response and no-edit trace.')
             if entry.response_entry_id in seen_entries:
                 _issue(issues, 'DUPLICATE_RESPONSE', entry.comment_id, 'Duplicate response entry ID.')
             seen_entries.add(entry.response_entry_id)
