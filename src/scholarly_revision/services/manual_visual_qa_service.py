@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import json
+import os
 from dataclasses import dataclass
+from hashlib import sha256
 from pathlib import Path
 from typing import Any
 
@@ -28,6 +31,52 @@ def _artifact_paths(root: Path) -> dict[str, Path]:
     }
 
 
+def stale_approved_visual_review(root: Path) -> tuple[bytes, tuple[str, ...]] | None:
+    """Find a complete previously approved review whose exact outputs have drifted."""
+    audit = root / 'audit'
+    outputs = root / 'outputs'
+    receipt = audit / 'manual_visual_qa_decisions.json'
+    if audit.is_symlink() or outputs.is_symlink() or receipt.is_symlink():
+        return None
+    try:
+        prior = receipt.read_bytes()
+        record = ManualVisualQARecord.model_validate_json(prior)
+        if not record.all_approved:
+            return None
+        artifacts = _artifact_paths(root)
+        if any(path.is_symlink() or not path.is_file() for path in artifacts.values()):
+            return None
+        changed = tuple(
+            decision.artifact_name for decision in record.decisions
+            if sha256_file(artifacts[decision.artifact_name]) != decision.artifact_sha256
+        )
+    except (OSError, ValueError):
+        return None
+    return (prior, changed) if changed else None
+
+
+def preserve_visual_review_receipt(root: Path, receipt: bytes) -> str:
+    """Save exact previous receipt bytes without replacing existing history."""
+    audit = root / 'audit'
+    history = audit / 'manual_visual_qa_history'
+    digest = sha256(receipt).hexdigest()
+    archive = history / f'{digest}.json'
+    if audit.is_symlink() or history.is_symlink() or archive.is_symlink():
+        raise ValueError('visual review history must not use symbolic links')
+    history.mkdir(exist_ok=True)
+    try:
+        fd = os.open(archive, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    except FileExistsError:
+        if archive.is_symlink() or archive.read_bytes() != receipt:
+            raise ValueError('existing visual review history is not the exact receipt')
+    else:
+        with os.fdopen(fd, 'wb') as stream:
+            stream.write(receipt)
+            stream.flush()
+            os.fsync(stream.fileno())
+    return digest
+
+
 def prepare_manual_visual_qa_template(project_root: str | Path) -> Path:
     '''Create an unapproved template; no inspection result is inferred.'''
 
@@ -43,7 +92,11 @@ def prepare_manual_visual_qa_template(project_root: str | Path) -> Path:
         raise FileExistsError(
             f'manual visual-QA decision template already exists: {destination}'
         )
-    payload = {
+    return write_json(destination, _unsigned_template_payload(paths))
+
+
+def _unsigned_template_payload(paths: dict[str, Path]) -> dict[str, Any]:
+    return {
         'schema_version': 1,
         'decisions': [{
             'artifact_name': name,
@@ -60,7 +113,19 @@ def prepare_manual_visual_qa_template(project_root: str | Path) -> Path:
             'decision': '',
         } for name in MANUAL_VISUAL_QA_ARTIFACTS],
     }
-    return write_json(destination, payload)
+
+
+def exact_unsigned_visual_template(root: Path) -> tuple[Path, str]:
+    """Bind the unmodified unsigned template to the five current local outputs."""
+    destination = root / 'working' / 'manual_visual_qa_decision_template.json'
+    artifacts = _artifact_paths(root)
+    if any(path.is_symlink() or path.parent.is_symlink() or not path.is_file()
+           for path in (destination, *artifacts.values())):
+        raise ValueError('unsigned visual template and artifacts must be regular local files')
+    raw = destination.read_bytes()
+    if json.loads(raw) != _unsigned_template_payload(artifacts):
+        raise ValueError('unsigned visual template does not match the five current artifacts')
+    return destination, sha256(raw).hexdigest()
 
 
 def import_manual_visual_qa_decisions(
