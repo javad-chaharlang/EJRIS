@@ -157,10 +157,13 @@ class ProjectStateService:
 
     def _write_transaction(
         self, previous: ProjectStateRecord | None,
-        updated: ProjectStateRecord, event: ProjectAuditEvent,
+        updated: ProjectStateRecord, event: ProjectAuditEvent, *, operation: str,
     ) -> None:
+        if operation not in {'initialize', 'transition', 'block', 'record_event'}:
+            raise ValueError('unknown project-state transaction operation')
         payload = {
-            'schema_version': 1,
+            'schema_version': 2,
+            'operation': operation,
             'previous_state': previous.model_dump(mode='json') if previous else None,
             'updated_state': updated.model_dump(mode='json'),
             'event': event.model_dump(mode='json'),
@@ -178,10 +181,15 @@ class ProjectStateService:
 
     def _persist(
         self, previous: ProjectStateRecord | None,
-        updated: ProjectStateRecord, event: ProjectAuditEvent,
+        updated: ProjectStateRecord, event: ProjectAuditEvent, *, operation: str,
     ) -> None:
+        self._recover_pending()
+        if self.transaction_path.exists():
+            raise ValueError(
+                'pending project audit transaction requires domain-specific recovery; manual review required'
+            )
         # The journal is durable before either side of the state/timeline pair moves.
-        self._write_transaction(previous, updated, event)
+        self._write_transaction(previous, updated, event, operation=operation)
         self._atomic_write(updated)
         self._append(event)
         self._clear_transaction()
@@ -192,9 +200,20 @@ class ProjectStateService:
             return
         try:
             payload = json.loads(self.transaction_path.read_text(encoding='utf-8'))
-            if not isinstance(payload, dict) or set(payload) != {
+            if not isinstance(payload, dict):
+                raise ValueError('unexpected transaction schema')
+            schema_version = payload.get('schema_version')
+            if schema_version == 1 and set(payload) == {
                 'schema_version', 'previous_state', 'updated_state', 'event',
-            } or payload['schema_version'] != 1:
+            }:
+                operation = 'legacy'
+            elif schema_version == 2 and set(payload) == {
+                'schema_version', 'operation', 'previous_state', 'updated_state', 'event',
+            }:
+                operation = payload['operation']
+                if operation not in {'initialize', 'transition', 'block', 'record_event'}:
+                    raise ValueError('unexpected transaction operation')
+            else:
                 raise ValueError('unexpected transaction schema')
             previous = (
                 ProjectStateRecord.model_validate(payload['previous_state'])
@@ -226,14 +245,16 @@ class ProjectStateService:
             raise ValueError('pending project-state transaction identity mismatch; manual review required')
         if previous is None:
             if (
-                updated.sequence != 0 or event.sequence != 0
+                operation not in {'initialize', 'legacy'}
+                or updated.sequence != 0 or event.sequence != 0
                 or event.from_state is not None
                 or event.event_type != 'PROJECT_STATE_INITIALIZED'
                 or event.action != 'initialize'
             ):
                 raise ValueError('pending initialization transaction is inconsistent; manual review required')
         elif (
-            previous.project_id != updated.project_id
+            operation == 'initialize'
+            or previous.project_id != updated.project_id
             or updated.sequence != previous.sequence + 1
             or event.from_state is not previous.state
         ):
@@ -257,6 +278,16 @@ class ProjectStateService:
             raise ValueError('project state conflicts with pending transaction; manual review required')
 
         events = self._read_timeline()
+        # A release transition is reconciled only by recover_release_transition,
+        # which verifies the saved approval and preceding approval event.
+        if operation == 'transition' and updated.state is ProjectState.RELEASED:
+            if event in events and current != updated:
+                raise ValueError(
+                    'release state does not match its audit event; manual review required'
+                )
+            self._clear_transaction()
+            return
+
         if any(
             item.sequence != index or item.project_id != updated.project_id
             for index, item in enumerate(events)
@@ -289,19 +320,19 @@ class ProjectStateService:
             self._clear_transaction()
             return
 
-        # Do not synthesize domain events after an interrupted operation. Restore
-        # the last audited state so the owning service can revalidate its side effects.
+        if operation == 'legacy':
+            raise ValueError('legacy pending transaction requires manual review')
         if current == updated:
-            if event.event_type == 'STATE_TRANSITION' and event.to_state is ProjectState.RELEASED:
-                # Release status has a separate exact-approval recovery path.
-                # Preserve the persisted state but leave the audit gap for that path.
-                self._clear_transaction()
+            if operation == 'record_event':
+                # Audit-only events may have domain-specific evidence/approval checks.
+                # Keep the journal visible; the owning workflow must validate before repair.
                 return
-            if previous is None:
+            if operation == 'initialize':
                 self._validate_project_path(self.state_path)
                 self.state_path.unlink(missing_ok=True)
                 self._fsync_directory(self.state_path.parent)
-            else:
+            elif previous is not None:
+                # A non-release transition/block rolls back to the last audited state.
                 self._atomic_write(previous)
         self._clear_transaction()
 
@@ -321,7 +352,7 @@ class ProjectStateService:
             event_type='PROJECT_STATE_INITIALIZED', actor=actor,
             to_state=ProjectState.NEW, action='initialize',
         )
-        self._persist(None, record, event)
+        self._persist(None, record, event, operation='initialize')
         return record
 
     def load(self) -> ProjectStateRecord:
@@ -367,7 +398,7 @@ class ProjectStateService:
             actor=actor, from_state=current.state, to_state=destination,
             action=action, details=_safe_details(details),
         )
-        self._persist(current, updated, event)
+        self._persist(current, updated, event, operation='transition')
         return updated
 
     def block(
@@ -393,7 +424,7 @@ class ProjectStateService:
             actor=actor, from_state=current.state, to_state=ProjectState.BLOCKED,
             action=action, details=_safe_details(details),
         )
-        self._persist(current, updated, event)
+        self._persist(current, updated, event, operation='block')
         return updated
 
     def record_event(
@@ -412,7 +443,7 @@ class ProjectStateService:
             actor=actor, from_state=current.state, to_state=current.state,
             action=action, details=_safe_details(details),
         )
-        self._persist(current, updated, event)
+        self._persist(current, updated, event, operation='record_event')
         return event
 
     def recover_release_transition(

@@ -99,7 +99,7 @@ def test_direct_block_transition_does_not_bypass_required_blocker(tmp_path):
     assert (service.state_path.read_bytes(), service.timeline_path.read_bytes()) == before
 
 
-@pytest.mark.parametrize('operation', ['transition', 'block', 'record_event'])
+@pytest.mark.parametrize('operation', ['transition', 'block'])
 def test_interrupted_timeline_publication_rolls_back_to_last_audited_state(
         tmp_path: Path, monkeypatch, operation: str) -> None:
     service = ProjectStateService(tmp_path)
@@ -117,8 +117,6 @@ def test_interrupted_timeline_publication_rolls_back_to_last_audited_state(
             service.transition(ProjectState.INTAKE_PENDING, action='begin', actor='tester')
         elif operation == 'block':
             service.block(['Synthetic blocker'], action='check', actor='tester')
-        else:
-            service.record_event(event_type='SYNTHETIC_EVENT', action='record', actor='tester')
 
     assert service.transaction_path.is_file()
     recovered_service = ProjectStateService(tmp_path)
@@ -245,3 +243,32 @@ def test_pending_transaction_rejects_confidential_audit_details(
         ProjectStateService(tmp_path).load()
     assert service.transaction_path.read_bytes() == pending
     assert [json.loads(line)['sequence'] for line in service.timeline_path.read_text(encoding='utf-8').splitlines() if line] == [0]
+
+
+def test_interrupted_record_event_remains_pending_for_domain_specific_recovery(
+        tmp_path: Path, monkeypatch) -> None:
+    service = ProjectStateService(tmp_path)
+    service.initialize('synthetic-project')
+    original = service._atomic_bytes
+
+    def fail_timeline(path, payload, *, prefix):
+        if path == service.timeline_path:
+            raise OSError('injected synthetic timeline publication failure')
+        original(path, payload, prefix=prefix)
+
+    monkeypatch.setattr(service, '_atomic_bytes', fail_timeline)
+    with pytest.raises(OSError, match='injected synthetic timeline'):
+        service.record_event(
+            event_type='SYNTHETIC_EVENT', action='record', actor='tester',
+        )
+
+    recovered_service = ProjectStateService(tmp_path)
+    assert [event.sequence for event in recovered_service.timeline()] == [0]
+    assert recovered_service.load().sequence == 1
+    assert service.transaction_path.is_file()
+    with pytest.raises(ValueError, match='domain-specific recovery'):
+        recovered_service.record_event(
+            event_type='ANOTHER_EVENT', action='retry', actor='tester',
+        )
+    assert [event.sequence for event in recovered_service.timeline()] == [0]
+    assert service.transaction_path.is_file()
