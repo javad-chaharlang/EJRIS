@@ -69,28 +69,228 @@ class ProjectStateService:
         self.project_root = Path(project_root).expanduser().resolve()
         self.state_path = self.project_root / 'config' / 'project_state.json'
         self.timeline_path = self.project_root / 'audit' / 'project_timeline.jsonl'
+        self.transaction_path = self.project_root / 'audit' / 'project_state.pending.json'
 
-    def _atomic_write(self, record: ProjectStateRecord) -> None:
-        self.state_path.parent.mkdir(parents=True, exist_ok=True)
-        fd, temporary = tempfile.mkstemp(
-            prefix='project-state-', suffix='.json.tmp', dir=self.state_path.parent
+    def _validate_project_path(self, path: Path) -> None:
+        if path.is_symlink() or path.parent.is_symlink():
+            raise ValueError('project state storage must not use symbolic links')
+        try:
+            parent = path.parent.resolve()
+        except OSError as exc:
+            raise ValueError('project state storage path is unavailable') from exc
+        if not parent.is_relative_to(self.project_root):
+            raise ValueError('project state storage escaped the project workspace')
+
+    @staticmethod
+    def _fsync_directory(directory: Path) -> None:
+        if os.name != 'posix':
+            return
+        descriptor = os.open(directory, os.O_RDONLY)
+        try:
+            os.fsync(descriptor)
+        finally:
+            os.close(descriptor)
+
+    def _atomic_bytes(self, path: Path, payload: bytes, *, prefix: str) -> None:
+        self._validate_project_path(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        self._validate_project_path(path)
+        descriptor, temporary = tempfile.mkstemp(
+            prefix=prefix, suffix='.tmp', dir=path.parent,
         )
         try:
-            with os.fdopen(fd, 'w', encoding='utf-8', newline='\n') as stream:
-                json.dump(record.model_dump(mode='json'), stream, indent=2, sort_keys=True)
-                stream.write('\n')
-            os.replace(temporary, self.state_path)
+            with os.fdopen(descriptor, 'wb') as stream:
+                stream.write(payload)
+                stream.flush()
+                os.fsync(stream.fileno())
+            self._validate_project_path(path)
+            os.replace(temporary, path)
+            self._fsync_directory(path.parent)
         except Exception:
             Path(temporary).unlink(missing_ok=True)
             raise
 
+    def _atomic_write(self, record: ProjectStateRecord) -> None:
+        payload = json.dumps(
+            record.model_dump(mode='json'), indent=2, sort_keys=True,
+        ) + '\n'
+        self._atomic_bytes(
+            self.state_path, payload.encode('utf-8'), prefix='project-state-',
+        )
+
+    def _read_timeline(self) -> list[ProjectAuditEvent]:
+        self._validate_project_path(self.timeline_path)
+        if not self.timeline_path.exists():
+            return []
+        if not self.timeline_path.is_file():
+            raise ValueError('project timeline is not a regular file')
+        raw = self.timeline_path.read_bytes()
+        if raw and not raw.endswith(b'\n'):
+            raise ValueError('project timeline has an incomplete trailing event')
+        try:
+            text = raw.decode('utf-8')
+            return [
+                ProjectAuditEvent.model_validate_json(line)
+                for line in text.splitlines() if line.strip()
+            ]
+        except (UnicodeDecodeError, ValueError) as exc:
+            raise ValueError('invalid project audit timeline; manual review required') from exc
+
     def _append(self, event: ProjectAuditEvent) -> None:
-        self.timeline_path.parent.mkdir(parents=True, exist_ok=True)
-        with self.timeline_path.open('a', encoding='utf-8', newline='\n') as stream:
-            stream.write(json.dumps(event.model_dump(mode='json'), sort_keys=True))
-            stream.write('\n')
+        events = self._read_timeline()
+        if any(
+            item.sequence != index or item.project_id != event.project_id
+            for index, item in enumerate(events)
+        ):
+            raise ValueError('project timeline is not continuous; manual review required')
+        if len(events) == event.sequence + 1 and events[-1] == event:
+            return
+        if len(events) != event.sequence:
+            raise ValueError('project timeline sequence conflicts with the pending event')
+        existing = self.timeline_path.read_bytes() if self.timeline_path.is_file() else b''
+        if existing and not existing.endswith(b'\n'):
+            raise ValueError('project timeline has an incomplete trailing event')
+        line = json.dumps(event.model_dump(mode='json'), sort_keys=True).encode('utf-8') + b'\n'
+        self._atomic_bytes(
+            self.timeline_path, existing + line, prefix='project-timeline-',
+        )
+
+    def _write_transaction(
+        self, previous: ProjectStateRecord | None,
+        updated: ProjectStateRecord, event: ProjectAuditEvent,
+    ) -> None:
+        payload = {
+            'schema_version': 1,
+            'previous_state': previous.model_dump(mode='json') if previous else None,
+            'updated_state': updated.model_dump(mode='json'),
+            'event': event.model_dump(mode='json'),
+        }
+        serialized = json.dumps(payload, indent=2, sort_keys=True) + '\n'
+        self._atomic_bytes(
+            self.transaction_path, serialized.encode('utf-8'),
+            prefix='project-state-transaction-',
+        )
+
+    def _clear_transaction(self) -> None:
+        self._validate_project_path(self.transaction_path)
+        self.transaction_path.unlink(missing_ok=True)
+        self._fsync_directory(self.transaction_path.parent)
+
+    def _persist(
+        self, previous: ProjectStateRecord | None,
+        updated: ProjectStateRecord, event: ProjectAuditEvent,
+    ) -> None:
+        # The journal is durable before either side of the state/timeline pair moves.
+        self._write_transaction(previous, updated, event)
+        self._atomic_write(updated)
+        self._append(event)
+        self._clear_transaction()
+
+    def _recover_pending(self) -> None:
+        self._validate_project_path(self.transaction_path)
+        if not self.transaction_path.exists():
+            return
+        try:
+            payload = json.loads(self.transaction_path.read_text(encoding='utf-8'))
+            if not isinstance(payload, dict) or set(payload) != {
+                'schema_version', 'previous_state', 'updated_state', 'event',
+            } or payload['schema_version'] != 1:
+                raise ValueError('unexpected transaction schema')
+            previous = (
+                ProjectStateRecord.model_validate(payload['previous_state'])
+                if payload['previous_state'] is not None else None
+            )
+            updated = ProjectStateRecord.model_validate(payload['updated_state'])
+            event = ProjectAuditEvent.model_validate(payload['event'])
+        except (OSError, TypeError, ValueError) as exc:
+            raise ValueError(
+                'pending project-state transaction is invalid; manual review required'
+            ) from exc
+
+        try:
+            safe_details = _safe_details(event.details)
+        except ValueError as exc:
+            raise ValueError(
+                'pending audit details are not confidentiality-safe; manual review required'
+            ) from exc
+        if safe_details != event.details:
+            raise ValueError(
+                'pending audit details are not confidentiality-safe; manual review required'
+            )
+        if (
+            event.project_id != updated.project_id
+            or event.sequence != updated.sequence
+            or event.to_state is not updated.state
+            or event.timestamp != updated.updated_at
+        ):
+            raise ValueError('pending project-state transaction identity mismatch; manual review required')
+        if previous is None:
+            if (
+                updated.sequence != 0 or event.sequence != 0
+                or event.from_state is not None
+                or event.event_type != 'PROJECT_STATE_INITIALIZED'
+                or event.action != 'initialize'
+            ):
+                raise ValueError('pending initialization transaction is inconsistent; manual review required')
+        elif (
+            previous.project_id != updated.project_id
+            or updated.sequence != previous.sequence + 1
+            or event.from_state is not previous.state
+        ):
+            raise ValueError('pending project-state transition is inconsistent; manual review required')
+
+        self._validate_project_path(self.state_path)
+        if self.state_path.exists():
+            if not self.state_path.is_file():
+                raise ValueError('project state is not a regular file; manual review required')
+            try:
+                current = ProjectStateRecord.model_validate_json(
+                    self.state_path.read_text(encoding='utf-8')
+                )
+            except (OSError, ValueError) as exc:
+                raise ValueError(
+                    'project state conflicts with pending transaction; manual review required'
+                ) from exc
+        else:
+            current = None
+        if current != previous and current != updated:
+            raise ValueError('project state conflicts with pending transaction; manual review required')
+
+        events = self._read_timeline()
+        if any(
+            item.sequence != index or item.project_id != updated.project_id
+            for index, item in enumerate(events)
+        ):
+            raise ValueError('project timeline conflicts with pending transaction; manual review required')
+        event_present = (
+            len(events) == event.sequence + 1 and bool(events) and events[-1] == event
+        )
+        if len(events) not in {event.sequence, event.sequence + 1}:
+            raise ValueError('project timeline sequence conflicts with pending transaction; manual review required')
+        if len(events) == event.sequence + 1 and not event_present:
+            raise ValueError('project timeline contains a different event at the pending sequence')
+        prefix = events[:event.sequence]
+        if len(prefix) != event.sequence:
+            raise ValueError('project timeline prefix is incomplete; manual review required')
+        if previous is None:
+            if prefix:
+                raise ValueError('initialization timeline is not empty; manual review required')
+        elif (
+            not prefix or prefix[-1].sequence != previous.sequence
+            or prefix[-1].to_state is not previous.state
+        ):
+            raise ValueError('project timeline does not match prior state; manual review required')
+
+        # Roll forward only when both persisted sides match this exact journal.
+        if current != updated:
+            self._atomic_write(updated)
+        if not event_present:
+            self._append(event)
+        self._clear_transaction()
 
     def initialize(self, project_id: str, *, actor: str = 'system') -> ProjectStateRecord:
+        self._recover_pending()
+        self._validate_project_path(self.state_path)
         if self.state_path.exists():
             raise FileExistsError(f'project state already exists: {self.state_path}')
         now = datetime.now(UTC)
@@ -104,11 +304,12 @@ class ProjectStateService:
             event_type='PROJECT_STATE_INITIALIZED', actor=actor,
             to_state=ProjectState.NEW, action='initialize',
         )
-        self._atomic_write(record)
-        self._append(event)
+        self._persist(None, record, event)
         return record
 
     def load(self) -> ProjectStateRecord:
+        self._recover_pending()
+        self._validate_project_path(self.state_path)
         if not self.state_path.is_file():
             raise FileNotFoundError(f'project state is missing: {self.state_path}')
         try:
@@ -149,8 +350,7 @@ class ProjectStateService:
             actor=actor, from_state=current.state, to_state=destination,
             action=action, details=_safe_details(details),
         )
-        self._atomic_write(updated)
-        self._append(event)
+        self._persist(current, updated, event)
         return updated
 
     def block(
@@ -176,8 +376,7 @@ class ProjectStateService:
             actor=actor, from_state=current.state, to_state=ProjectState.BLOCKED,
             action=action, details=_safe_details(details),
         )
-        self._atomic_write(updated)
-        self._append(event)
+        self._persist(current, updated, event)
         return updated
 
     def record_event(
@@ -196,8 +395,7 @@ class ProjectStateService:
             actor=actor, from_state=current.state, to_state=current.state,
             action=action, details=_safe_details(details),
         )
-        self._atomic_write(updated)
-        self._append(event)
+        self._persist(current, updated, event)
         return event
 
     def recover_release_transition(
@@ -237,10 +435,5 @@ class ProjectStateService:
         return state
 
     def timeline(self) -> list[ProjectAuditEvent]:
-        if not self.timeline_path.is_file():
-            return []
-        return [
-            ProjectAuditEvent.model_validate_json(line)
-            for line in self.timeline_path.read_text(encoding='utf-8').splitlines()
-            if line.strip()
-        ]
+        self._recover_pending()
+        return self._read_timeline()

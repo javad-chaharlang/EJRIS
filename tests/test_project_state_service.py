@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 
 import pytest
@@ -96,3 +97,160 @@ def test_direct_block_transition_does_not_bypass_required_blocker(tmp_path):
     with pytest.raises(ValueError, match='invalid project transition'):
         service.transition(ProjectState.BLOCKED, action='skip blocker', actor='tester')
     assert (service.state_path.read_bytes(), service.timeline_path.read_bytes()) == before
+
+
+@pytest.mark.parametrize('operation', ['transition', 'block', 'record_event'])
+def test_interrupted_timeline_publication_recovers_exact_state_and_event(
+        tmp_path: Path, monkeypatch, operation: str) -> None:
+    service = ProjectStateService(tmp_path)
+    service.initialize('synthetic-project')
+    original = service._atomic_bytes
+
+    def fail_timeline(path, payload, *, prefix):
+        if path == service.timeline_path:
+            raise OSError('injected synthetic timeline publication failure')
+        original(path, payload, prefix=prefix)
+
+    monkeypatch.setattr(service, '_atomic_bytes', fail_timeline)
+    with pytest.raises(OSError, match='injected synthetic timeline'):
+        if operation == 'transition':
+            service.transition(ProjectState.INTAKE_PENDING, action='begin', actor='tester')
+        elif operation == 'block':
+            service.block(['Synthetic blocker'], action='check', actor='tester')
+        else:
+            service.record_event(event_type='SYNTHETIC_EVENT', action='record', actor='tester')
+
+    assert service.transaction_path.is_file()
+    recovered_service = ProjectStateService(tmp_path)
+    recovered = recovered_service.load()
+    timeline = recovered_service.timeline()
+    assert not service.transaction_path.exists()
+    assert recovered.sequence == 1
+    assert [event.sequence for event in timeline] == [0, 1]
+    if operation == 'transition':
+        assert recovered.state is ProjectState.INTAKE_PENDING
+        assert timeline[-1].event_type == 'STATE_TRANSITION'
+    elif operation == 'block':
+        assert recovered.state is ProjectState.BLOCKED
+        assert timeline[-1].event_type == 'PROJECT_BLOCKED'
+    else:
+        assert recovered.state is ProjectState.NEW
+        assert timeline[-1].event_type == 'SYNTHETIC_EVENT'
+
+
+def test_interrupted_state_publication_recovers_before_next_load(
+        tmp_path: Path, monkeypatch) -> None:
+    service = ProjectStateService(tmp_path)
+    service.initialize('synthetic-project')
+
+    def fail_state(_record):
+        raise OSError('injected synthetic state publication failure')
+
+    monkeypatch.setattr(service, '_atomic_write', fail_state)
+    with pytest.raises(OSError, match='injected synthetic state'):
+        service.transition(ProjectState.INTAKE_PENDING, action='begin', actor='tester')
+    assert service.transaction_path.is_file()
+
+    recovered_service = ProjectStateService(tmp_path)
+    assert recovered_service.load().state is ProjectState.INTAKE_PENDING
+    assert [event.sequence for event in recovered_service.timeline()] == [0, 1]
+    assert not service.transaction_path.exists()
+
+
+def test_interrupted_initialization_recovers_before_retry(
+        tmp_path: Path, monkeypatch) -> None:
+    service = ProjectStateService(tmp_path)
+
+    def fail_state(_record):
+        raise OSError('injected synthetic initial state publication failure')
+
+    monkeypatch.setattr(service, '_atomic_write', fail_state)
+    with pytest.raises(OSError, match='injected synthetic initial state'):
+        service.initialize('synthetic-project')
+    assert service.transaction_path.is_file()
+
+    recovered_service = ProjectStateService(tmp_path)
+    with pytest.raises(FileExistsError):
+        recovered_service.initialize('synthetic-project')
+    assert recovered_service.load().state is ProjectState.NEW
+    assert [event.sequence for event in recovered_service.timeline()] == [0]
+    assert not service.transaction_path.exists()
+
+
+def test_recovery_does_not_overwrite_state_changed_outside_pending_transaction(
+        tmp_path: Path, monkeypatch) -> None:
+    service = ProjectStateService(tmp_path)
+    service.initialize('synthetic-project')
+    original = service._atomic_bytes
+
+    def fail_timeline(path, payload, *, prefix):
+        if path == service.timeline_path:
+            raise OSError('injected synthetic timeline publication failure')
+        original(path, payload, prefix=prefix)
+
+    monkeypatch.setattr(service, '_atomic_bytes', fail_timeline)
+    with pytest.raises(OSError, match='injected synthetic timeline'):
+        service.transition(ProjectState.INTAKE_PENDING, action='begin', actor='tester')
+    pending = service.transaction_path.read_bytes()
+    service.state_path.write_text('{}', encoding='utf-8')
+
+    with pytest.raises(ValueError, match='manual review required'):
+        ProjectStateService(tmp_path).load()
+    assert service.state_path.read_text(encoding='utf-8') == '{}'
+    assert service.transaction_path.read_bytes() == pending
+
+
+def test_recovery_does_not_duplicate_timeline_event_after_publish(
+        tmp_path: Path, monkeypatch) -> None:
+    service = ProjectStateService(tmp_path)
+    service.initialize('synthetic-project')
+    original = service._fsync_directory
+    audit_syncs = 0
+
+    def fail_after_timeline_replace(directory):
+        nonlocal audit_syncs
+        if directory == service.timeline_path.parent:
+            audit_syncs += 1
+            if audit_syncs == 2:
+                raise OSError('injected synthetic directory sync failure')
+        original(directory)
+
+    monkeypatch.setattr(service, '_fsync_directory', fail_after_timeline_replace)
+    with pytest.raises(OSError, match='injected synthetic directory sync'):
+        service.transition(ProjectState.INTAKE_PENDING, action='begin', actor='tester')
+    assert service.transaction_path.is_file()
+
+    recovered_service = ProjectStateService(tmp_path)
+    assert recovered_service.load().state is ProjectState.INTAKE_PENDING
+    events = recovered_service.timeline()
+    assert [event.sequence for event in events] == [0, 1]
+    assert events[-1].action == 'begin'
+    assert not service.transaction_path.exists()
+
+
+def test_pending_transaction_rejects_confidential_audit_details(
+        tmp_path: Path, monkeypatch) -> None:
+    service = ProjectStateService(tmp_path)
+    service.initialize('synthetic-project')
+    original = service._atomic_bytes
+
+    def fail_timeline(path, payload, *, prefix):
+        if path == service.timeline_path:
+            raise OSError('injected synthetic timeline publication failure')
+        original(path, payload, prefix=prefix)
+
+    monkeypatch.setattr(service, '_atomic_bytes', fail_timeline)
+    with pytest.raises(OSError, match='injected synthetic timeline'):
+        service.transition(
+            ProjectState.INTAKE_PENDING, action='begin', actor='tester',
+            details={'step': 'synthetic'},
+        )
+    payload = json.loads(service.transaction_path.read_text(encoding='utf-8'))
+    payload['event']['details'] = {'original_comment': 'private synthetic content'}
+    service.transaction_path.write_text(json.dumps(payload), encoding='utf-8')
+    pending = service.transaction_path.read_bytes()
+
+    with pytest.raises(ValueError, match='manual review required'):
+        ProjectStateService(tmp_path).load()
+    assert service.transaction_path.read_bytes() == pending
+    assert [json.loads(line)['sequence'] for line in service.timeline_path.read_text(encoding='utf-8').splitlines() if line] == [0]
