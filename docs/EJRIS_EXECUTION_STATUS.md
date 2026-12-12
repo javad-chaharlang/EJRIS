@@ -221,3 +221,6 @@ The first browser check for `e29de00` confirmed that the `bdi` metadata path ren
 ## M3 RTL path fix — stable widget containers
 
 The shared theme rule based on Streamlit's generated widget key class did not match the actual sidebar input in the Chromium run. Give the two filesystem path inputs explicit keyed container wrappers and target those stable wrapper classes from the base stylesheet. The actual widget keys and session-state names remain unchanged. The next browser run must confirm computed LTR direction/alignment on the sidebar field and the new-project wizard field, plus the isolated path metadata. Exact-SHA CI pending.
+
+
+The follow-up browser assertion now also navigates the synthetic intake wizard to Step 5 and verifies that the new-project workspace path field is LTR aligned. This complements the persistent sidebar field and project-context `bdi` checks.

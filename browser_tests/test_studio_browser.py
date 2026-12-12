@@ -203,6 +203,14 @@ def test_browser_modern_wizard_required_inputs(studio):
                 page.screenshot(path=str(folder / 'wizard-inputs.png'), full_page=True)
             enabled.click()
             expect(page.locator('.ejris-wizard-stage[aria-current="step"]')).to_contain_text('Optional inputs')
+            next_optional = page.locator('.st-key-wizard_next_4 button:enabled').and_(
+                page.get_by_role('button', name='Continue', exact=True))
+            expect(next_optional).to_have_count(1, timeout=30000)
+            next_optional.click()
+            expect(page.locator('.ejris-wizard-stage[aria-current="step"]')).to_contain_text('Validation and confirmation')
+            workspace_field = page.get_by_role('textbox', name='Workspace location - outside Git')
+            expect(workspace_field).to_have_css('direction', 'ltr')
+            expect(workspace_field).to_have_css('text-align', 'left')
             expect(page.get_by_test_id('stException')).to_have_count(0)
         finally:
             browser.close()
