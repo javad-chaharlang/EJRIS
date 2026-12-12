@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import tempfile
+import threading
+import time
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 from scholarly_revision.models.project_state import (
     ProjectAuditEvent, ProjectState, ProjectStateRecord,
@@ -70,6 +74,78 @@ class ProjectStateService:
         self.state_path = self.project_root / 'config' / 'project_state.json'
         self.timeline_path = self.project_root / 'audit' / 'project_timeline.jsonl'
         self.transaction_path = self.project_root / 'audit' / 'project_state.pending.json'
+        self.lock_path = self.project_root / 'audit' / 'project_state.lock'
+        self._thread_lock = threading.RLock()
+        self._lock_depth = 0
+
+    @contextmanager
+    def _exclusive_lock(self, *, timeout: float = 5.0) -> Iterator[None]:
+        """Serialize state/audit readers and writers across threads and processes."""
+        if timeout < 0:
+            raise ValueError('project state lock timeout cannot be negative')
+        with self._thread_lock:
+            if self._lock_depth:
+                self._lock_depth += 1
+                try:
+                    yield
+                finally:
+                    self._lock_depth -= 1
+                return
+
+            self.lock_path.parent.mkdir(parents=True, exist_ok=True)
+            self._validate_project_path(self.lock_path)
+            flags = os.O_CREAT | os.O_RDWR | getattr(os, 'O_NOFOLLOW', 0)
+            descriptor = os.open(self.lock_path, flags, 0o600)
+            handle = os.fdopen(descriptor, 'r+b')
+            locked = False
+            try:
+                self._validate_project_path(self.lock_path)
+                if not os.path.isfile(self.lock_path) or not __import__('stat').S_ISREG(os.fstat(handle.fileno()).st_mode):
+                    raise ValueError('project state lock must be a regular file')
+                if os.name == 'nt':
+                    import msvcrt
+                    handle.seek(0, os.SEEK_END)
+                    if handle.tell() == 0:
+                        handle.write(b'\\0')
+                        handle.flush()
+                    handle.seek(0)
+                else:
+                    import fcntl
+
+                deadline = time.monotonic() + timeout
+                while True:
+                    try:
+                        if os.name == 'nt':
+                            handle.seek(0)
+                            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+                        else:
+                            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        locked = True
+                        break
+                    except OSError as exc:
+                        contention = (
+                            exc.errno in {errno.EACCES, errno.EAGAIN, errno.EDEADLK}
+                            or getattr(exc, 'winerror', None) in {33, 36}
+                        )
+                        if not contention:
+                            raise
+                        if time.monotonic() >= deadline:
+                            raise TimeoutError('project state is busy; retry after the active operation completes') from exc
+                        time.sleep(0.05)
+
+                self._lock_depth = 1
+                yield
+            finally:
+                self._lock_depth = 0
+                try:
+                    if locked:
+                        if os.name == 'nt':
+                            handle.seek(0)
+                            msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+                        else:
+                            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+                finally:
+                    handle.close()
 
     def _validate_project_path(self, path: Path) -> None:
         if path.is_symlink() or path.parent.is_symlink():
@@ -183,18 +259,57 @@ class ProjectStateService:
         self, previous: ProjectStateRecord | None,
         updated: ProjectStateRecord, event: ProjectAuditEvent, *, operation: str,
     ) -> None:
-        self._recover_pending()
-        if self.transaction_path.exists():
-            raise ValueError(
-                'pending project audit transaction requires domain-specific recovery; manual review required'
-            )
-        # The journal is durable before either side of the state/timeline pair moves.
-        self._write_transaction(previous, updated, event, operation=operation)
-        self._atomic_write(updated)
-        self._append(event)
-        self._clear_transaction()
+        with self._exclusive_lock():
+            self._recover_pending()
+            if self.transaction_path.exists():
+                raise ValueError(
+                    'pending project audit transaction requires domain-specific recovery; manual review required'
+                )
+            # Recheck the read snapshot while holding the cross-process lock.
+            # Two callers may validate the same prior state before either writes.
+            self._validate_project_path(self.state_path)
+            if self.state_path.exists():
+                if not self.state_path.is_file():
+                    raise ValueError('project state is not a regular file; manual review required')
+                current = ProjectStateRecord.model_validate_json(
+                    self.state_path.read_text(encoding='utf-8')
+                )
+            else:
+                current = None
+            if current != previous:
+                raise RuntimeError('project state changed during concurrent update; reload and retry')
+            events = self._read_timeline()
+            project_id = updated.project_id
+            if any(item.sequence != index or item.project_id != project_id
+                   for index, item in enumerate(events)):
+                raise ValueError('project timeline is not continuous; manual review required')
+            if previous is None:
+                if events:
+                    raise RuntimeError('project timeline changed during initialization; reload and retry')
+            elif (
+                len(events) != previous.sequence + 1
+                or events[-1].to_state is not previous.state
+                or events[-1].timestamp != previous.updated_at
+            ):
+                raise ValueError('project state and audit timeline are inconsistent; manual review required')
+            if (
+                updated.sequence != (previous.sequence + 1 if previous else 0)
+                or event.sequence != updated.sequence
+                or event.project_id != updated.project_id
+                or event.timestamp != updated.updated_at
+            ):
+                raise ValueError('project state and audit event identity mismatch; manual review required')
+            # The journal is durable before either side of the state/timeline pair moves.
+            self._write_transaction(previous, updated, event, operation=operation)
+            self._atomic_write(updated)
+            self._append(event)
+            self._clear_transaction()
 
     def _recover_pending(self) -> None:
+        with self._exclusive_lock():
+            self._recover_pending_unlocked()
+
+    def _recover_pending_unlocked(self) -> None:
         self._validate_project_path(self.transaction_path)
         if not self.transaction_path.exists():
             return
@@ -356,16 +471,17 @@ class ProjectStateService:
         return record
 
     def load(self) -> ProjectStateRecord:
-        self._recover_pending()
-        self._validate_project_path(self.state_path)
-        if not self.state_path.is_file():
-            raise FileNotFoundError(f'project state is missing: {self.state_path}')
-        try:
-            return ProjectStateRecord.model_validate_json(
-                self.state_path.read_text(encoding='utf-8')
-            )
-        except (OSError, ValueError) as exc:
-            raise ValueError(f'invalid project state: {self.state_path}') from exc
+        with self._exclusive_lock():
+            self._recover_pending()
+            self._validate_project_path(self.state_path)
+            if not self.state_path.is_file():
+                raise FileNotFoundError(f'project state is missing: {self.state_path}')
+            try:
+                return ProjectStateRecord.model_validate_json(
+                    self.state_path.read_text(encoding='utf-8')
+                )
+            except (OSError, ValueError) as exc:
+                raise ValueError(f'invalid project state: {self.state_path}') from exc
 
     def transition(
         self, target: ProjectState | str, *, action: str, actor: str,
@@ -448,6 +564,10 @@ class ProjectStateService:
 
     def _recover_unsigned_visual_template_preparation(self, *, actor: str, template_sha256: str) -> None:
         """Append only a previously bound missing unsigned preparation event."""
+        with self._exclusive_lock():
+            self._recover_unsigned_visual_template_preparation_unlocked(actor=actor, template_sha256=template_sha256)
+
+    def _recover_unsigned_visual_template_preparation_unlocked(self, *, actor: str, template_sha256: str) -> None:
         state = self.load()  # validates the pending state pair and timeline prefix
         if state.state is not ProjectState.VISUAL_QA or not self.transaction_path.is_file():
             raise ValueError('no pending unsigned visual template preparation')
@@ -472,6 +592,12 @@ class ProjectStateService:
         self, *, actor: str, approval_details: dict[str, Any],
     ) -> ProjectStateRecord:
         '''Restore only the auditable transition already committed to project state.'''
+        with self._exclusive_lock():
+            return self._recover_release_transition_unlocked(actor=actor, approval_details=approval_details)
+
+    def _recover_release_transition_unlocked(
+        self, *, actor: str, approval_details: dict[str, Any],
+    ) -> ProjectStateRecord:
         state = self.load()
         if state.state is not ProjectState.RELEASED or state.previous_state is not ProjectState.READY_FOR_RELEASE:
             raise ValueError('release transition recovery requires an exact persisted released state')
@@ -505,5 +631,6 @@ class ProjectStateService:
         return state
 
     def timeline(self) -> list[ProjectAuditEvent]:
-        self._recover_pending()
-        return self._read_timeline()
+        with self._exclusive_lock():
+            self._recover_pending()
+            return self._read_timeline()

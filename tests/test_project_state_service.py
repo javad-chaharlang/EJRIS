@@ -1,4 +1,6 @@
 import json
+import multiprocessing
+import threading
 from pathlib import Path
 
 import pytest
@@ -272,3 +274,80 @@ def test_interrupted_record_event_remains_pending_for_domain_specific_recovery(
         )
     assert [event.sequence for event in recovered_service.timeline()] == [0]
     assert service.transaction_path.is_file()
+
+
+def _hold_project_state_lock(root: str, acquired, release) -> None:
+    service = ProjectStateService(root)
+    with service._exclusive_lock(timeout=5):
+        acquired.set()
+        if not release.wait(5):
+            raise TimeoutError('test lock holder was not released')
+
+
+def test_project_state_lock_excludes_another_process(tmp_path: Path) -> None:
+    service = ProjectStateService(tmp_path)
+    service.initialize('synthetic-project')
+    context = multiprocessing.get_context('spawn')
+    acquired = context.Event()
+    release = context.Event()
+    process = context.Process(
+        target=_hold_project_state_lock, args=(str(tmp_path), acquired, release),
+    )
+    process.start()
+    try:
+        assert acquired.wait(5), 'child process did not acquire the state lock'
+        contender = ProjectStateService(tmp_path)
+        with pytest.raises(TimeoutError, match='project state is busy'):
+            with contender._exclusive_lock(timeout=0.15):
+                pytest.fail('second process entered a held project-state lock')
+    finally:
+        release.set()
+        process.join(5)
+        if process.is_alive():
+            process.terminate()
+            process.join(5)
+    assert process.exitcode == 0
+    assert service.transition(
+        ProjectState.INTAKE_PENDING, action='after_lock', actor='tester',
+    ).sequence == 1
+
+
+def test_concurrent_transitions_reject_stale_state_snapshot(tmp_path: Path) -> None:
+    root = tmp_path / 'project'
+    first = ProjectStateService(root)
+    second = ProjectStateService(root)
+    first.initialize('synthetic-project')
+    barrier = threading.Barrier(2)
+    for service in (first, second):
+        original = service._persist
+
+        def synchronized_persist(*args, _original=original, **kwargs):
+            barrier.wait(timeout=3)
+            return _original(*args, **kwargs)
+
+        service._persist = synchronized_persist
+
+    outcomes: list[str] = []
+
+    def advance(service: ProjectStateService) -> None:
+        try:
+            service.transition(
+                ProjectState.INTAKE_PENDING, action='concurrent', actor='tester',
+            )
+            outcomes.append('committed')
+        except RuntimeError as exc:
+            outcomes.append(str(exc))
+
+    threads = [
+        threading.Thread(target=advance, args=(first,)),
+        threading.Thread(target=advance, args=(second,)),
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(5)
+    assert all(not thread.is_alive() for thread in threads)
+    assert outcomes.count('committed') == 1
+    assert outcomes.count('project state changed during concurrent update; reload and retry') == 1
+    assert first.load().sequence == 1
+    assert [event.sequence for event in first.timeline()] == [0, 1]
