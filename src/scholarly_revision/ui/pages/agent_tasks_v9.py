@@ -27,7 +27,7 @@ from scholarly_revision.services.agent_context_service import validate_memory_co
 from scholarly_revision.services.agent_dependencies import prerequisite_runs, validate_prerequisite_snapshot
 from scholarly_revision.ui.i18n import is_rtl
 from scholarly_revision.ui.state import redact_exception
-from scholarly_revision.workflows.agent_assisted_workflow import AgentAssistedWorkflow
+from scholarly_revision.workflows.agent_assisted_workflow import AgentAssistedWorkflow, agent_import_pending
 
 _ACTIVE = {
     AgentTaskStatus.QUEUED, AgentTaskStatus.RUNNING, AgentTaskStatus.COMPLETED_RAW,
@@ -465,6 +465,12 @@ def render(orchestrator, project_root, actor) -> None:
             validated = run_dir / 'validated_output.json'
             output_snapshot = None
             output_confirmed = False
+            import_pending = agent_import_pending(root)
+            if import_pending:
+                st.warning(
+                    'ورود قبلی خروجی عامل نیازمند تطبیق دستی است؛ اجرای مجدد مسدود است.'
+                    if fa else 'A previous agent import requires manual reconciliation; replay is blocked.'
+                )
             split_gap_status = (
                 task.task_type is AgentTaskType.GAP_ANALYSIS
                 and task.status is AgentTaskStatus.APPROVED
@@ -530,7 +536,8 @@ def render(orchestrator, project_root, actor) -> None:
                 if st.button(
                     'Resume interrupted import' if split_gap_status else 'Import approved output',
                     icon=':material/download_done:',
-                    disabled=(task.status is not AgentTaskStatus.APPROVED or not actor.strip()
+                    disabled=(import_pending or task.status is not AgentTaskStatus.APPROVED
+                              or not actor.strip()
                               or (output_snapshot is None and not split_gap_status)),
                     key=f'import_output_{task_id}',
                 ):

@@ -1,5 +1,7 @@
 '''Import only validated, explicitly approved Agent output through governed workflows.'''
 from __future__ import annotations
+import json
+import os
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -16,6 +18,12 @@ from scholarly_revision.services.agent_task_service import AgentTaskService
 from scholarly_revision.services.gap_analysis_service import read_json, write_json
 from scholarly_revision.services.orchestrator_service import OrchestratorService
 from scholarly_revision.services.project_state_service import ProjectStateService
+
+def agent_import_pending(project_root: str | Path) -> bool:
+    """An unresolved non-gap import is a project-wide replay fence."""
+    path = Path(project_root).expanduser().resolve() / 'audit' / 'agent_import.pending.json'
+    return path.parent.is_symlink() or path.is_symlink() or path.exists()
+
 
 @dataclass(frozen=True, slots=True)
 class AgentImportResult:
@@ -38,6 +46,12 @@ class AgentAssistedWorkflow:
         actor = actor.strip()
         if not actor:
             raise ValueError('a named author is required to import agent output')
+        with self.registry.lock('project-agent-import'):
+            if agent_import_pending(self.root):
+                raise ValueError('pending agent import requires manual reconciliation; no replay permitted')
+            return self._import_approved_output_locked(task_id, actor=actor)
+
+    def _import_approved_output_locked(self, task_id: str, *, actor: str) -> AgentImportResult:
         task = self.registry.load_task(task_id)
         if task.status is not AgentTaskStatus.APPROVED or not task.active_run_id:
             raise PermissionError('Agent output requires explicit APPROVE_IMPORT before import')
@@ -64,13 +78,81 @@ class AgentAssistedWorkflow:
         }
         if task.task_type is AgentTaskType.GAP_ANALYSIS:
             staged, count, message = self._gap_retry_or_stage(task, run, snapshot, actor)
+            self.tasks.mark_imported(task_id, actor=actor)
         else:
+            pending = self._begin_import_fence(task, run, snapshot)
+            # Do not clear the fence in finally: a handler or status write may
+            # have succeeded immediately before an exception or process exit.
             staged, count, message = handlers[task.task_type](task, output, actor)
-        self.tasks.mark_imported(task_id, actor=actor)
+            self.tasks.mark_imported(task_id, actor=actor)
+            self._finish_import_fence(pending, task, run, actor)
         return AgentImportResult(
             task_id=task_id, task_type=task.task_type.value, imported=True,
             staged=staged, record_count=count, message=message,
         )
+
+    def _begin_import_fence(self, task, run, snapshot) -> Path:
+        state = self.state.load()
+        events = self.state.timeline()
+        if (
+            state.project_id != task.project_id
+            or len(events) != state.sequence + 1
+            or any(event.sequence != i or event.project_id != state.project_id
+                   for i, event in enumerate(events))
+            or events[-1].to_state is not state.state
+            or events[-1].timestamp != state.updated_at
+            or self.state.transaction_path.exists()
+        ):
+            raise ValueError('project audit timeline is not continuous; manual review required')
+        path = self.root / 'audit' / 'agent_import.pending.json'
+        self.state._validate_project_path(path)
+        # Exclusive creation is an additional fail-closed fence even if a
+        # legacy registry lock expires. A partial/empty marker also blocks replay.
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_NOFOLLOW', 0)
+        try:
+            descriptor = os.open(path, flags, 0o600)
+        except FileExistsError as exc:
+            raise ValueError('pending agent import requires manual reconciliation; no replay permitted') from exc
+        with os.fdopen(descriptor, 'w', encoding='utf-8', newline='\n') as stream:
+            json.dump({
+                'schema_version': 1, 'project_id': task.project_id,
+                'task_id': task.task_id, 'run_id': run.run_id,
+                'task_type': task.task_type.value, 'output_fingerprint': snapshot.fingerprint,
+                'prior_audit_sequence': state.sequence,
+            }, stream, sort_keys=True)
+            stream.write('\n')
+            stream.flush()
+            os.fsync(stream.fileno())
+        self.state._fsync_directory(path.parent)
+        return path
+
+    def _finish_import_fence(self, path: Path, task, run, actor: str) -> None:
+        latest_task = self.registry.load_task(task.task_id)
+        latest_run = self.registry.load_run(run.run_id)
+        state = self.state.load()
+        events = self.state.timeline()
+        completion = [
+            event for event in events
+            if event.event_type == 'AGENT_OUTPUT_IMPORTED'
+            and event.details.get('task_id') == task.task_id
+            and event.details.get('run_id') == run.run_id
+        ]
+        if (
+            latest_task.status is not AgentTaskStatus.IMPORTED
+            or latest_task.active_run_id != run.run_id
+            or latest_run.status is not AgentRunStatus.IMPORTED
+            or state.project_id != task.project_id
+            or len(events) != state.sequence + 1
+            or any(event.sequence != i or event.project_id != state.project_id
+                   for i, event in enumerate(events))
+            or len(completion) != 1
+            or completion[0].actor != actor
+            or self.state.transaction_path.exists()
+        ):
+            raise ValueError('agent import completion not verified; pending marker retained')
+        self.state._validate_project_path(path)
+        path.unlink()
+        self.state._fsync_directory(path.parent)
 
     def _comments(self, task, output, actor):
         path = self.root / 'working' / 'reviewer_comments.json'

@@ -224,3 +224,12 @@ The shared theme rule based on Streamlit's generated widget key class did not ma
 
 
 The follow-up browser assertion now also navigates the synthetic intake wizard to Step 5 and verifies that the new-project workspace path field is LTR aligned. This complements the persistent sidebar field and project-context `bdi` checks.
+
+
+## M2 — non-gap agent import replay fence
+
+Baseline `d35f85a`: exact [push CI](https://github.com/javad-chaharlang/EJRIS/actions/runs/49002789618) and [PR CI](https://github.com/javad-chaharlang/EJRIS/actions/runs/49002794252) succeeded. The existing note and semantic-QA handlers append to local lists before marking import complete; retries after interruption could duplicate findings. Other non-gap handlers also have no general rollback contract.
+
+Serialize the public import entry point with a project-scoped registry lock. For non-gap imports, after exact approval/source preflight and audit-continuity checks, create an exclusive, fsynced local pending marker containing only project/task/run identifiers, output fingerprint and prior audit sequence. Preserve it on any handler/status/audit failure, including silent status failure. Clear it only after checking imported task/run status and the unique matching completion event in a continuous timeline. An unresolved marker blocks subsequent imports, with a bilingual warning and disabled import button in Agent Monitor. Existing partial-gap recovery is retained. Five synthetic cases cover normal note import, failure after data write, before status, silent status, and stale context before the fence; no real article or live provider is used.
+
+This is deliberately fail-closed, not a fully atomic multi-file transaction, automatic rollback, or general repair mechanism. An interruption before the first handler write can also require manual reconciliation. The local marker must not be deleted to force replay; inspect the exact output, destination bytes, statuses and audit under an authorized maintenance procedure. Direct internal status APIs, unrelated artifact writers, legacy lock expiry and hostile concurrent filesystem mutation are outside this increment's guarantee. The next increment should provide narrowly evidence-bound reconciliation and extend failure-injection coverage to other handlers. New exact-SHA CI pending. No scientific or release approval inferred.

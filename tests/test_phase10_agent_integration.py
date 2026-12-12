@@ -1086,3 +1086,88 @@ def test_new_gap_import_can_extend_audited_staging(project):
         service.decide_output(task.task_id, AgentAuthorDecision.APPROVE_IMPORT, actor=actor)
         result = AgentAssistedWorkflow(project, workspace).import_approved_output(task.task_id, actor=actor)
         assert result.imported and result.staged
+
+
+def _approved_research_note(project):
+    from ejris.core import MockProvider
+    from scholarly_revision.models.agent_run import AgentAuthorDecision
+    from scholarly_revision.services.agent_worker_service import AgentWorkerService
+
+    service = AgentTaskService(project)
+    comment = json.loads((project / 'working' / 'reviewer_comments.json').read_bytes())[0]
+    task = service.create_task(
+        task_type=AgentTaskType.GENERAL_RESEARCH_NOTE,
+        purpose='Synthetic research note', created_by='Synthetic Author',
+        related_comment_ids=[comment['comment_id']],
+    )
+    service.prepare_context(task.task_id)
+    service.transmission_decision(
+        task.task_id, TransmissionDecision.APPROVE_TRANSMISSION, actor='Synthetic Author',
+    )
+    run = service.queue(task.task_id, actor='Synthetic Author')
+    provider = MockProvider(json.dumps({'notes': [{
+        'record_id': 'NOTE-SYN', 'related_comment_ids': [comment['comment_id']],
+        'analysis': 'A synthetic note, not scientific evidence.',
+        'evidence_ids': [], 'uncertainties': [],
+    }]}))
+    assert AgentWorkerService(project, provider=provider).run(task.task_id) == 0
+    service.decide_output(task.task_id, AgentAuthorDecision.APPROVE_IMPORT,
+                          actor='Synthetic Author')
+    return service, task, run
+
+
+@pytest.mark.parametrize('interruption', ['none', 'after_write', 'before_status', 'silent_status'])
+def test_non_gap_import_fence_blocks_unsafe_replay(project, monkeypatch, interruption):
+    from scholarly_revision.workflows.agent_assisted_workflow import (
+        AgentAssistedWorkflow, agent_import_pending,
+    )
+    service, task, run = _approved_research_note(project)
+    orchestrator = OrchestratorService(project.parent)
+    workflow = AgentAssistedWorkflow(project, orchestrator)
+    actor = 'Synthetic Author'
+    notes_path = project / 'working' / 'agent_research_notes.json'
+    marker = project / 'audit' / 'agent_import.pending.json'
+
+    def stop(*args, **kwargs):
+        raise OSError('synthetic import interruption')
+
+    if interruption == 'after_write':
+        monkeypatch.setattr(workflow, '_event', stop)
+    elif interruption == 'before_status':
+        monkeypatch.setattr(workflow.tasks, 'mark_imported', stop)
+    elif interruption == 'silent_status':
+        monkeypatch.setattr(workflow.tasks, 'mark_imported', lambda *args, **kwargs: None)
+
+    if interruption == 'none':
+        assert workflow.import_approved_output(task.task_id, actor=actor).imported
+        assert not agent_import_pending(project)
+        assert service.registry.load_task(task.task_id).status is AgentTaskStatus.IMPORTED
+    else:
+        expected = ValueError if interruption == 'silent_status' else OSError
+        with pytest.raises(expected, match='synthetic import interruption|completion not verified'):
+            workflow.import_approved_output(task.task_id, actor=actor)
+        assert agent_import_pending(project)
+        record = json.loads(marker.read_bytes())
+        assert record['task_id'] == task.task_id and record['run_id'] == run.run_id
+        assert record['output_fingerprint'] == service.registry.load_run(run.run_id).approved_output_fingerprint
+        before = {p: p.read_bytes() for p in (notes_path, marker, workflow.state.timeline_path,
+            service.registry.task_path(task.task_id))}
+        fresh = AgentAssistedWorkflow(project, orchestrator)
+        with pytest.raises(ValueError, match='pending agent import requires manual reconciliation'):
+            fresh.import_approved_output(task.task_id, actor=actor)
+        assert all(p.read_bytes() == value for p, value in before.items())
+    assert len(json.loads(notes_path.read_bytes())['notes']) == 1
+
+
+def test_non_gap_import_fence_is_not_created_for_stale_context(project):
+    from scholarly_revision.workflows.agent_assisted_workflow import (
+        AgentAssistedWorkflow, agent_import_pending,
+    )
+    _, task, _ = _approved_research_note(project)
+    path = project / 'working' / 'reviewer_comments.json'
+    path.write_bytes(path.read_bytes() + b' ')
+    with pytest.raises(ValueError, match='agent context source changed'):
+        AgentAssistedWorkflow(project, OrchestratorService(project.parent)).import_approved_output(
+            task.task_id, actor='Synthetic Author')
+    assert not agent_import_pending(project)
+    assert not (project / 'working' / 'agent_research_notes.json').exists()
