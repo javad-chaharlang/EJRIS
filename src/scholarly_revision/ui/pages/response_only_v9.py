@@ -159,13 +159,34 @@ def render_response_only_text(orchestrator, root: Path, actor: str) -> None:
     if changed:
         st.warning(phrase('The visible edits are not staged. Stage them before approval.',
                           'ویرایش‌های نمایش‌داده‌شده هنوز آماده بررسی نشده‌اند. ابتدا آن‌ها را ثبت کنید.'))
-    reason = st.text_area(phrase('Reason for exact response approval', 'دلیل تأیید متن دقیق پاسخ'), key=f'noedit_reason_{draft_key}')
-    confirm = st.checkbox(phrase('I reviewed the exact staged wording and approve it.',
-                                 'متن دقیق آماده بررسی را خواندم و تأیید می‌کنم.'), key=f'noedit_approve_confirm_{draft_key}')
-    if st.button(phrase('Approve exact staged responses', 'تأیید متن دقیق پاسخ‌های آماده بررسی'),
-                 key=f'noedit_approve_{draft_key}', type='primary',
-                 disabled=not actions['approve_response_only_exact_responses'] or changed
-                 or not (reason.strip() and confirm)):
+    # Submit these two fields together. Separate reruns can drop a freshly
+    # entered reason while an identity-scoped checkbox is being rebuilt.
+    with st.form(f'noedit_approval_form_{draft_key}', enter_to_submit=False):
+        for record in preview.comments:
+            cid = record['comment_id']
+            st.text_area(phrase('Locked staged response for ', 'پاسخ آماده بررسی و فقط‌خواندنی برای ') + cid,
+                         value=preview.responses[cid], disabled=True, key=f'noedit_locked_{draft_key}_{cid}')
+        reason = st.text_area(phrase('Reason for exact response approval', 'دلیل تأیید متن دقیق پاسخ'),
+                              key=f'noedit_reason_{draft_key}')
+        confirm = st.checkbox(phrase('I reviewed the exact staged wording and approve it.',
+                                     'متن دقیق آماده بررسی را خواندم و تأیید می‌کنم.'),
+                              key=f'noedit_approve_confirm_{draft_key}')
+        submitted = st.form_submit_button(
+            phrase('Approve exact staged responses', 'تأیید متن دقیق پاسخ‌های آماده بررسی'),
+            type='primary', disabled=not actions['approve_response_only_exact_responses'] or changed,
+        )
+        st.caption(phrase('Approving researcher: ', 'پژوهشگر تأییدکننده: ') + actor)
+    if submitted:
+        if changed or not actions['approve_response_only_exact_responses']:
+            return
+        if not confirm:
+            st.error(phrase('Confirm that you reviewed the locked staged wording.',
+                            'تأیید کنید که متن فقط‌خواندنی آماده بررسی را خوانده‌اید.'))
+            return
+        if not reason.strip():
+            st.error(phrase('Enter a reason for approving the exact response.',
+                            'دلیل تأیید متن دقیق پاسخ را وارد کنید.'))
+            return
         _call(lambda: orchestrator.approve_response_only_exact_responses(
             root, reviewed_sha256=preview.candidate_sha256, actor=actor,
             decision_maker=actor, rationale=reason,

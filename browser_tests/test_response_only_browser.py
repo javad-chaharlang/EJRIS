@@ -153,7 +153,7 @@ def test_studio_response_only_route(tmp_path, locale, width):
         expect(stage).to_be_enabled()
         stage.click()
         approve = button(page, 'Approve exact staged responses', 'تأیید متن دقیق پاسخ‌های آماده بررسی')
-        expect(approve).to_be_disabled()
+        expect(approve).to_be_enabled()
         old_hash = sha256((root / 'working' / 'response_only_exact_responses.json').read_bytes()).hexdigest()
         input_text(page, 'Exact response for R1-C01', 'متن دقیق پاسخ به R1-C01', exact)
         expect(approve).to_be_disabled()
@@ -168,30 +168,76 @@ def test_studio_response_only_route(tmp_path, locale, width):
         resume(p)
         expect(p.get_by_role('textbox', name=tr('Exact response for R1-C01', 'متن دقیق پاسخ به R1-C01'))).to_have_value(exact)
         expect(p.get_by_text(new_hash, exact=True)).to_be_visible()
-        approve = button(p, 'Approve exact staged responses', 'تأیید متن دقیق پاسخ‌های آماده بررسی')
-        expect(approve).to_be_disabled()
-        assert not (root / 'audit' / 'response_only_response_approval.json').exists()
-        input_text(p, 'Reason for exact response approval', 'دلیل تأیید متن دقیق پاسخ', 'Exact synthetic explanation reviewed.')
-        expect(approve).to_be_disabled()
-        confirm(p, 'I reviewed the exact staged wording and approve it.',
-                 'متن دقیق آماده بررسی را خواندم و تأیید می‌کنم.')
+        def researcher_form(name):
+            marker = p.get_by_text(tr('Approving researcher: ', 'پژوهشگر تأییدکننده: ') + name, exact=True)
+            form = p.get_by_test_id('stForm').filter(has=marker)
+            expect(form).to_have_count(1)
+            expect(marker).to_be_visible()
+            # The outer identity caption can arrive before Streamlit replaces
+            # the keyed form. Wait for this form and the native script idle state.
+            expect(p.get_by_test_id('stApp')).to_have_attribute('data-test-script-state', 'notRunning')
+            expect(marker).to_be_visible()
+            return form
+
+        def approval_fields(form):
+            return (
+                form.get_by_role('button', name=tr('Approve exact staged responses',
+                                                  'تأیید متن دقیق پاسخ‌های آماده بررسی'), exact=True),
+                form.get_by_role('textbox', name=tr('Reason for exact response approval', 'دلیل تأیید متن دقیق پاسخ')),
+                form.get_by_role('checkbox', name=tr('I reviewed the exact staged wording and approve it.',
+                                                     'متن دقیق آماده بررسی را خواندم و تأیید می‌کنم.')),
+            )
+
+        def confirm_exact(check):
+            expect(check).not_to_be_checked()
+            check.focus()
+            expect(check).to_be_focused()
+            check.press('Space')
+            expect(check).to_be_checked()
+
+        form = researcher_form(actor)
+        locked = form.get_by_role('textbox', name=tr('Locked staged response for R1-C01',
+                                                     'پاسخ آماده بررسی و فقط‌خواندنی برای R1-C01'))
+        expect(locked).to_have_value(exact)
+        expect(locked).to_be_disabled()
+        approve, reason, check = approval_fields(form)
         expect(approve).to_be_enabled()
+        approval_file = root / 'audit' / 'response_only_response_approval.json'
+        assert not approval_file.exists()
+        approve.click()
+        expect(p.get_by_text(tr('Confirm that you reviewed the locked staged wording.',
+                                'تأیید کنید که متن فقط‌خواندنی آماده بررسی را خوانده‌اید.'), exact=True)).to_be_visible()
+        assert not approval_file.exists()
+        form = researcher_form(actor)
+        approve, reason, check = approval_fields(form)
+        reason.fill('Exact synthetic explanation reviewed.')
+        confirm_exact(check)
         who = p.get_by_test_id('stSidebar').get_by_role('textbox', name=tr('Decision maker', 'تصمیم‌گیرنده'))
-        who.fill('Different Synthetic Researcher')
+        other_actor = 'Different Synthetic Researcher'
+        who.fill(other_actor)
         who.press('Tab')
-        expect(p.get_by_text(tr('Researcher: Different Synthetic Researcher',
-                                 'پژوهشگر: Different Synthetic Researcher'), exact=True)).to_be_visible()
-        expect(approve).to_be_disabled()
-        assert not (root / 'audit' / 'response_only_response_approval.json').exists()
+        other_form = researcher_form(other_actor)
+        expect(form).to_have_count(0)
+        _, other_reason, other_check = approval_fields(other_form)
+        expect(other_check).not_to_be_checked()
+        expect(other_reason).to_have_value('')
+        assert not approval_file.exists()
         who.fill(actor)
         who.press('Tab')
-        expect(p.get_by_text(tr('Researcher: Synthetic Researcher',
-                                 'پژوهشگر: Synthetic Researcher'), exact=True)).to_be_visible()
-        expect(approve).to_be_disabled()
-        input_text(p, 'Reason for exact response approval', 'دلیل تأیید متن دقیق پاسخ', 'Exact synthetic explanation reviewed.')
-        confirm(p, 'I reviewed the exact staged wording and approve it.',
-                 'متن دقیق آماده بررسی را خواندم و تأیید می‌کنم.')
-        expect(approve).to_be_enabled()
+        form = researcher_form(actor)
+        expect(other_form).to_have_count(0)
+        approve, reason, check = approval_fields(form)
+        expect(check).not_to_be_checked()
+        expect(reason).to_have_value('')
+        confirm_exact(check)
+        approve.click()
+        expect(p.get_by_text(tr('Enter a reason for approving the exact response.',
+                                'دلیل تأیید متن دقیق پاسخ را وارد کنید.'), exact=True)).to_be_visible()
+        assert not approval_file.exists()
+        form = researcher_form(actor)
+        approve, reason, check = approval_fields(form)
+        reason.fill('Exact synthetic explanation reviewed.')
+        expect(check).to_be_checked()
         approve.click()
         publish = button(p, 'Create unchanged manuscript copies', 'ایجاد نسخه‌های بدون تغییر مقاله')
         expect(publish).to_be_disabled()
