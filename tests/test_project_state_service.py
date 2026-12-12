@@ -1,6 +1,8 @@
 import json
-import multiprocessing
+import subprocess
+import sys
 import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -276,37 +278,49 @@ def test_interrupted_record_event_remains_pending_for_domain_specific_recovery(
     assert service.transaction_path.is_file()
 
 
-def _hold_project_state_lock(root: str, acquired, release) -> None:
-    service = ProjectStateService(root)
-    with service._exclusive_lock(timeout=5):
-        acquired.set()
-        if not release.wait(5):
-            raise TimeoutError('test lock holder was not released')
-
-
 def test_project_state_lock_excludes_another_process(tmp_path: Path) -> None:
     service = ProjectStateService(tmp_path)
     service.initialize('synthetic-project')
-    context = multiprocessing.get_context('spawn')
-    acquired = context.Event()
-    release = context.Event()
-    process = context.Process(
-        target=_hold_project_state_lock, args=(str(tmp_path), acquired, release),
+    ready = tmp_path / 'lock-ready'
+    release = tmp_path / 'lock-release'
+    child = """
+import sys
+import time
+from pathlib import Path
+sys.path.insert(0, str(Path.cwd() / 'src'))
+from scholarly_revision.services.project_state_service import ProjectStateService
+service = ProjectStateService(sys.argv[1])
+with service._exclusive_lock(timeout=5):
+    Path(sys.argv[2]).write_text('ready', encoding='utf-8')
+    deadline = time.monotonic() + 5
+    while not Path(sys.argv[3]).exists():
+        if time.monotonic() >= deadline:
+            raise TimeoutError('parent did not release project-state lock')
+        time.sleep(0.02)
+"""
+    process = subprocess.Popen(
+        [sys.executable, '-c', child, str(tmp_path), str(ready), str(release)],
+        cwd=Path.cwd(), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
     )
-    process.start()
     try:
-        assert acquired.wait(5), 'child process did not acquire the state lock'
+        deadline = time.monotonic() + 5
+        while not ready.is_file() and process.poll() is None and time.monotonic() < deadline:
+            time.sleep(0.02)
+        if not ready.is_file():
+            pytest.fail(f'child process did not acquire the state lock: {process.poll()}')
         contender = ProjectStateService(tmp_path)
         with pytest.raises(TimeoutError, match='project state is busy'):
             with contender._exclusive_lock(timeout=0.15):
                 pytest.fail('second process entered a held project-state lock')
     finally:
-        release.set()
-        process.join(5)
-        if process.is_alive():
-            process.terminate()
-            process.join(5)
-    assert process.exitcode == 0
+        release.write_text('release', encoding='utf-8')
+        try:
+            stdout, stderr = process.communicate(timeout=5)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            stdout, stderr = process.communicate(timeout=5)
+            pytest.fail(f'child lock process did not exit: {stderr}')
+    assert process.returncode == 0, stderr
     assert service.transition(
         ProjectState.INTAKE_PENDING, action='after_lock', actor='tester',
     ).sequence == 1

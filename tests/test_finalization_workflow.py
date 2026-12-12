@@ -211,12 +211,14 @@ def test_recovery_leaves_audit_gap_without_prior_approval_event(tmp_path, monkey
 
     with monkeypatch.context() as simulated:
         simulated.setattr(ProjectStateService, '_append', stop_and_omit_approval)
-        with pytest.raises(RuntimeError, match='interrupted'):
+        with pytest.raises(ValueError, match='project audit event was not durably appended'):
             service.final_release(root, **request)
     unchanged = states.timeline_path.read_bytes()
-    with pytest.raises(ValueError, match='exact approval event'):
+    assert states.transaction_path.is_file()
+    with pytest.raises(ValueError, match='domain-specific recovery'):
         service.final_release(root, **request)
     assert states.timeline_path.read_bytes() == unchanged
+    assert states.transaction_path.is_file()
     assert service.registry.get(root.name).state is ProjectState.READY_FOR_RELEASE
 
 

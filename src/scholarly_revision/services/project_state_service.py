@@ -5,6 +5,7 @@ from __future__ import annotations
 import errno
 import json
 import os
+import stat
 import tempfile
 import threading
 import time
@@ -100,13 +101,13 @@ class ProjectStateService:
             locked = False
             try:
                 self._validate_project_path(self.lock_path)
-                if not os.path.isfile(self.lock_path) or not __import__('stat').S_ISREG(os.fstat(handle.fileno()).st_mode):
+                if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
                     raise ValueError('project state lock must be a regular file')
                 if os.name == 'nt':
                     import msvcrt
                     handle.seek(0, os.SEEK_END)
                     if handle.tell() == 0:
-                        handle.write(b'\\0')
+                        handle.write(b'\0')
                         handle.flush()
                     handle.seek(0)
                 else:
@@ -303,6 +304,11 @@ class ProjectStateService:
             self._write_transaction(previous, updated, event, operation=operation)
             self._atomic_write(updated)
             self._append(event)
+            published = self._read_timeline()
+            if len(published) != event.sequence + 1 or published[-1] != event:
+                raise ValueError(
+                    'project audit event was not durably appended; pending transaction retained for recovery'
+                )
             self._clear_transaction()
 
     def _recover_pending(self) -> None:
