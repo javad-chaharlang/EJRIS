@@ -29,6 +29,12 @@ _BASE_CSS = '''
 .st-key-srs_success { border-inline-start: 5px solid #059669; }
 .st-key-srs_info { border-inline-start: 5px solid #2563EB; }
 .st-key-srs_exact_comment textarea { font-family: ui-serif, Georgia, serif; }
+.st-key-global_workspace input,
+.st-key-new_project_workspace_widget input {
+  direction: ltr !important;
+  unicode-bidi: isolate;
+  text-align: left !important;
+}
 [data-testid='stMetric'] { min-width: 0; }
 [data-testid='stMetricLabel'] { white-space: normal; }
 [data-testid='stMetricValue'] { font-variant-numeric: tabular-nums; }

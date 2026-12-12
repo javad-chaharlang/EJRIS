@@ -211,3 +211,8 @@ The repair commit `e7a3da2` passed both push and PR workflows on the exact head:
 ## M3 visual QA — isolate workspace paths in RTL interfaces
 
 Inspection of the synthetic desktop, narrow and dark Persian dashboard screenshots showed that local filesystem paths inherited RTL direction in both the sidebar workspace input and project-context metadata. The path could appear visually reordered/truncated even though the stored path was correct. Apply explicit LTR direction/alignment to workspace path inputs and isolate the displayed path in a `bdi dir="ltr"` element while retaining the surrounding localized text direction. Add Chromium assertions for computed input direction/alignment and visible isolated path. No workspace value, path, privacy, or navigation behavior changes. New exact-SHA CI pending; dark-mode review of all workflow pages and full private pilot remain open.
+
+
+## M3 RTL path fix — CSS scope correction
+
+The first browser check for `e29de00` confirmed that the `bdi` metadata path rendered, but the sidebar input remained RTL: the style block emitted through the HTML component did not override the sidebar widget. Move the LTR rule into the shared base theme stylesheet, where it applies to both the persistent sidebar workspace field and the new-project workspace field. Keep the metadata path in an HTML-isolated `bdi` inside the normal Markdown container. Browser assertions continue to verify computed CSS and the visible path. Exact-SHA CI pending.
