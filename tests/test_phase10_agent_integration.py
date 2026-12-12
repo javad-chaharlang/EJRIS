@@ -1173,10 +1173,6 @@ def test_non_gap_import_fence_is_not_created_for_stale_context(project):
     assert not (project / 'working' / 'agent_research_notes.json').exists()
 
 
-@pytest.mark.parametrize('case', ['exact', 'changed_destination', 'changed_source',
-                                  'wrong_actor', 'missing_receipt', 'legacy_marker',
-                                  'changed_output', 'later_event'])
-
 def _approved_append_task(project, task_type):
     from ejris.core import MockProvider
     from scholarly_revision.models.agent_run import AgentAuthorDecision
@@ -1266,6 +1262,9 @@ def test_recover_reference_and_semantic_qa_appends_without_replay(
     stored = json.loads(before)
     assert len(stored[key]) == 1
 
+@pytest.mark.parametrize('case', ['exact', 'changed_destination', 'changed_source',
+                                  'wrong_actor', 'missing_receipt', 'legacy_marker',
+                                  'changed_output', 'later_event'])
 def test_recover_audited_append_without_replaying_records(project, monkeypatch, case):
     from scholarly_revision.workflows.agent_assisted_workflow import (
         AgentAssistedWorkflow, agent_import_pending,
