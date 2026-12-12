@@ -35,7 +35,8 @@ from scholarly_revision.services.comment_approval_service import (
 from scholarly_revision.services.final_release_service import current_final_release_approval
 from scholarly_revision.services.gap_analysis_service import read_json, write_json
 from scholarly_revision.services.manual_visual_qa_service import (
-    evaluate_manual_visual_qa, import_manual_visual_qa_decisions, prepare_manual_visual_qa_template,
+    evaluate_manual_visual_qa, exact_unsigned_visual_template, import_manual_visual_qa_decisions,
+    prepare_manual_visual_qa_template,
     preserve_visual_review_receipt, stale_approved_visual_review,
 )
 from scholarly_revision.services.project_registry import ProjectRegistry
@@ -826,10 +827,30 @@ class OrchestratorService:
 
     def prepare_visual_qa(self, project_root: str | Path, *, actor: str) -> Path:
         root, states = self._require(project_root, 'prepare_visual_qa')
+        actor = actor.strip()
+        if not actor:
+            raise ValueError('visual QA preparation requires a named audit actor')
         path = prepare_manual_visual_qa_template(root)
+        _, digest = exact_unsigned_visual_template(root)
         states.record_event(
             event_type='VISUAL_QA_TEMPLATE_PREPARED', action='prepare_visual_qa', actor=actor,
+            details={'visual_template_sha256': digest},
         )
+        return path
+
+    def recover_unsigned_visual_template_preparation(self, project_root: str | Path, *, actor: str) -> Path:
+        root, states = self._require(project_root, 'prepare_visual_qa')
+        state = states.load()
+        entry = self.registry.get(state.project_id)
+        if entry.archived or Path(entry.project_root) != root or entry.state is not ProjectState.VISUAL_QA:
+            raise ValueError('registered project does not match pending unsigned visual QA')
+        if any(path.is_symlink() or path.exists() for path in (
+            root / 'audit' / 'manual_visual_qa_decisions.json',
+            root / 'audit' / 'final_release_approval.json', root / 'Submission_Package',
+        )):
+            raise ValueError('unsigned visual template recovery cannot touch a reviewed or released project')
+        path, digest = exact_unsigned_visual_template(root)
+        states._recover_unsigned_visual_template_preparation(actor=actor.strip(), template_sha256=digest)
         return path
 
     def _reopen_visual_review_snapshot(self, root: Path) -> tuple[bytes, tuple[str, ...]] | None:

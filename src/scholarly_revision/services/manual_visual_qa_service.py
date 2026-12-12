@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 from dataclasses import dataclass
 from hashlib import sha256
@@ -91,7 +92,11 @@ def prepare_manual_visual_qa_template(project_root: str | Path) -> Path:
         raise FileExistsError(
             f'manual visual-QA decision template already exists: {destination}'
         )
-    payload = {
+    return write_json(destination, _unsigned_template_payload(paths))
+
+
+def _unsigned_template_payload(paths: dict[str, Path]) -> dict[str, Any]:
+    return {
         'schema_version': 1,
         'decisions': [{
             'artifact_name': name,
@@ -108,7 +113,19 @@ def prepare_manual_visual_qa_template(project_root: str | Path) -> Path:
             'decision': '',
         } for name in MANUAL_VISUAL_QA_ARTIFACTS],
     }
-    return write_json(destination, payload)
+
+
+def exact_unsigned_visual_template(root: Path) -> tuple[Path, str]:
+    """Bind the unmodified unsigned template to the five current local outputs."""
+    destination = root / 'working' / 'manual_visual_qa_decision_template.json'
+    artifacts = _artifact_paths(root)
+    if any(path.is_symlink() or path.parent.is_symlink() or not path.is_file()
+           for path in (destination, *artifacts.values())):
+        raise ValueError('unsigned visual template and artifacts must be regular local files')
+    raw = destination.read_bytes()
+    if json.loads(raw) != _unsigned_template_payload(artifacts):
+        raise ValueError('unsigned visual template does not match the five current artifacts')
+    return destination, sha256(raw).hexdigest()
 
 
 def import_manual_visual_qa_decisions(

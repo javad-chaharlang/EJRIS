@@ -446,6 +446,28 @@ class ProjectStateService:
         self._persist(current, updated, event, operation='record_event')
         return event
 
+    def _recover_unsigned_visual_template_preparation(self, *, actor: str, template_sha256: str) -> None:
+        """Append only a previously bound missing unsigned preparation event."""
+        state = self.load()  # validates the pending state pair and timeline prefix
+        if state.state is not ProjectState.VISUAL_QA or not self.transaction_path.is_file():
+            raise ValueError('no pending unsigned visual template preparation')
+        pending = json.loads(self.transaction_path.read_bytes())
+        event = ProjectAuditEvent.model_validate(pending['event'])
+        previous = (ProjectStateRecord.model_validate(pending['previous_state'])
+                    if pending['previous_state'] is not None else None)
+        if (
+            pending['schema_version'] != 2 or pending['operation'] != 'record_event'
+            or previous is None
+            or previous != state.model_copy(update={'sequence': previous.sequence, 'updated_at': previous.updated_at})
+            or event.from_state is not ProjectState.VISUAL_QA or event.to_state is not ProjectState.VISUAL_QA
+            or event.event_type != 'VISUAL_QA_TEMPLATE_PREPARED' or event.action != 'prepare_visual_qa'
+            or not actor or actor != event.actor
+            or event.details != {'visual_template_sha256': template_sha256}
+        ):
+            raise ValueError('pending unsigned visual template evidence does not match; manual review required')
+        self._append(event)
+        self._clear_transaction()
+
     def recover_release_transition(
         self, *, actor: str, approval_details: dict[str, Any],
     ) -> ProjectStateRecord:
