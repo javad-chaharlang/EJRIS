@@ -9,7 +9,7 @@ import pandas as pd
 import streamlit as st
 
 from scholarly_revision.ui.components.studio import banner
-from scholarly_revision.ui.i18n import status_label, t
+from scholarly_revision.ui.i18n import next_action_for_state, status_label, t
 from scholarly_revision.ui.layout import quick_action_states
 from scholarly_revision.ui.project_data import project_snapshot, recent_project_snapshots
 from scholarly_revision.ui.layout_shell import render_workflow_stepper
@@ -233,7 +233,7 @@ def render(
     _overview_metrics(data, Path(project_root))
     render_workflow_stepper(record, handles)
     _quick_actions(record, handles, selected=True)
-    next_recommended = data['next_recommended_action']
+    next_recommended = next_action_for_state(record.state, st.session_state)
     next_action_label = t('next_action', st.session_state)
     banner(
         'blocker' if data['blockers'] else 'information',

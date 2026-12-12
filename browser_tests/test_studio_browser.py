@@ -117,9 +117,18 @@ def test_browser_workspace_language_and_restart(studio):
                 sidebar.get_by_role('radio', name='فارسی').click()
                 expect(page.get_by_text('استودیوی بازنگری علمی', exact=False).first).to_be_visible(timeout=30000)
                 expect(page.get_by_text('Anonymous synthetic manuscript', exact=True).first).to_be_visible()
+                body_text = page.locator('body').inner_text()
+                assert 'هشدارهای دریافت را برطرف و مرزبندی نظرات را تأیید کنید.' in body_text
+                assert 'Resolve intake warnings and confirm comment boundaries.' not in body_text
                 expect(page.get_by_test_id('stException')).to_have_count(0)
                 if os.environ.get('EJRIS_UI_SCREENSHOTS'):
                     page.screenshot(path=str(folder / 'dashboard-fa.png'), full_page=True, animations='disabled')
+                    page.set_viewport_size({'width': 390, 'height': 844})
+                    page.screenshot(path=str(folder / 'dashboard-fa-narrow.png'), full_page=True, animations='disabled')
+                    page.set_viewport_size({'width': 1280, 'height': 720})
+                    page.emulate_media(color_scheme='dark')
+                    page.screenshot(path=str(folder / 'dashboard-fa-dark.png'), full_page=True, animations='disabled')
+                    page.emulate_media(color_scheme='light')
                 sidebar.get_by_role('radio', name='English').click()
                 expect(sidebar.get_by_text('Scholarly Revision Studio', exact=False).first).to_be_visible(timeout=30000)
                 field.fill('')

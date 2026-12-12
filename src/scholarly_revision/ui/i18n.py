@@ -57,6 +57,21 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         'decision_maker': 'Decision maker', 'project': 'Project',
         'no_project': 'No project selected', 'local_confidential': 'Local storage',
         'ai_transmission_approval': 'AI transmission requires approval',
+        'next_action_new': 'Begin local project intake.',
+        'next_action_intake_pending': 'Complete and validate required DOCX intake.',
+        'next_action_intake_review': 'Resolve intake warnings and confirm comment boundaries.',
+        'next_action_gap_analysis_pending': 'Prepare and import a source-grounded gap analysis.',
+        'next_action_plan_approval': 'Record an explicit decision for every revision action.',
+        'next_action_revision_drafting': 'Prepare and import exact revision text drafts.',
+        'next_action_text_approval': 'Approve every exact draft, then approve each reviewer-comment package (response plus linked changes).',
+        'next_action_revision_application': 'Apply and verify approved text on versioned copies.',
+        'next_action_scientific_qa': 'Run deterministic scientific QA and resolve blockers.',
+        'next_action_response_preparation': 'Prepare, generate, and verify the response letter.',
+        'next_action_visual_qa': 'Inspect every required artifact and record explicit decisions.',
+        'next_action_ready_for_release': 'Record final human approval and build the release package.',
+        'next_action_released': 'No action required; the immutable release is recorded.',
+        'next_action_blocked': 'Resolve the listed blockers before resuming the prior state.',
+        'next_action_unavailable': 'Review the next required workflow step.',
         'home': 'Home', 'next_action': 'Next required action',
         'value_proposition': 'A controlled, source-grounded workspace for peer-review revision.',
         'welcome': 'Welcome to Scholarly Revision Studio',
@@ -178,6 +193,21 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         'system': 'سامانه', 'workspace_root': 'ریشه فضای کاری',
         'decision_maker': 'تصمیم‌گیرنده', 'project': 'پروژه',
         'no_project': 'پروژه‌ای انتخاب نشده است',
+        'next_action_new': 'آغاز دریافت محلی پروژه.',
+        'next_action_intake_pending': 'دریافت و اعتبارسنجی فایل‌های DOCX ضروری را تکمیل کنید.',
+        'next_action_intake_review': 'هشدارهای دریافت را برطرف و مرزبندی نظرات را تأیید کنید.',
+        'next_action_gap_analysis_pending': 'تحلیل شکاف مبتنی بر منابع را آماده و وارد کنید.',
+        'next_action_plan_approval': 'برای هر اقدام بازنگری، تصمیم صریح ثبت کنید.',
+        'next_action_revision_drafting': 'پیش‌نویس دقیق متن اصلاح‌شده را آماده و وارد کنید.',
+        'next_action_text_approval': 'هر پیش‌نویس دقیق و سپس بسته پاسخ و تغییرات مرتبط با هر نظر داور را تأیید کنید.',
+        'next_action_revision_application': 'متن تأییدشده را روی نسخه‌های شماره‌گذاری‌شده اعمال و راستی‌آزمایی کنید.',
+        'next_action_scientific_qa': 'کنترل کیفیت علمی قطعی را اجرا و موانع را برطرف کنید.',
+        'next_action_response_preparation': 'نامه پاسخ به داوران را آماده، تولید و راستی‌آزمایی کنید.',
+        'next_action_visual_qa': 'تمام خروجی‌های ضروری را بررسی و تصمیم‌های صریح ثبت کنید.',
+        'next_action_ready_for_release': 'تأیید نهایی انسانی را ثبت و بسته انتشار را بسازید.',
+        'next_action_released': 'اقدامی لازم نیست؛ انتشار تغییرناپذیر ثبت شده است.',
+        'next_action_blocked': 'پیش از بازگشت به مرحله پیشین، موانع فهرست‌شده را برطرف کنید.',
+        'next_action_unavailable': 'اقدام بعدی گردش کار را بررسی کنید.',
         'local_confidential': 'محلی و محرمانه', 'home': 'خانه / داشبورد',
         'next_action': 'اقدام الزامی بعدی',
         'value_proposition': 'فضای کاری کنترل‌شده و مبتنی بر منبع برای بازنگری داوری همتا.',
@@ -255,6 +285,31 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         'no_chart_records': 'هنوز رکورد پروژه‌ای برای این نمودار وجود ندارد.',
     },
 }
+
+
+NEXT_ACTION_KEYS = {
+    'NEW': 'next_action_new',
+    'INTAKE_PENDING': 'next_action_intake_pending',
+    'INTAKE_REVIEW': 'next_action_intake_review',
+    'GAP_ANALYSIS_PENDING': 'next_action_gap_analysis_pending',
+    'PLAN_APPROVAL': 'next_action_plan_approval',
+    'REVISION_DRAFTING': 'next_action_revision_drafting',
+    'TEXT_APPROVAL': 'next_action_text_approval',
+    'REVISION_APPLICATION': 'next_action_revision_application',
+    'SCIENTIFIC_QA': 'next_action_scientific_qa',
+    'RESPONSE_PREPARATION': 'next_action_response_preparation',
+    'VISUAL_QA': 'next_action_visual_qa',
+    'READY_FOR_RELEASE': 'next_action_ready_for_release',
+    'RELEASED': 'next_action_released',
+    'BLOCKED': 'next_action_blocked',
+}
+
+
+def next_action_for_state(
+    state_value: object, ui_state: MutableMapping[str, object],
+) -> str:
+    raw = str(getattr(state_value, 'value', state_value)).upper()
+    return t(NEXT_ACTION_KEYS.get(raw, 'next_action_unavailable'), ui_state)
 
 
 def language(state: MutableMapping[str, object]) -> str:

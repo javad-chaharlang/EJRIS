@@ -11,7 +11,7 @@ import streamlit as st
 
 from scholarly_revision.services.config_loader import load_project_manifest
 from scholarly_revision.services.project_state_service import ProjectStateService
-from scholarly_revision.ui.i18n import LANGUAGES, status_label, t
+from scholarly_revision.ui.i18n import LANGUAGES, next_action_for_state, status_label, t
 from scholarly_revision.ui.layout import abbreviate_path, state_progress, workflow_step_states
 from scholarly_revision.ui.state import redact_exception
 
@@ -74,7 +74,7 @@ def render_sidebar_project_context(
         completion = t('workflow_position', st.session_state)
         st.progress(progress, text=f'{completion} | {progress}%')
         next_label = t('next_action', st.session_state)
-        next_value = data.get('next_recommended_action', record.next_required_action)
+        next_value = next_action_for_state(record.state, st.session_state)
         st.caption(f'**{next_label}:** {next_value}')
         blocker_count = len(data.get('blockers') or [])
         st.metric(t('blockers', st.session_state), blocker_count, border=True)
@@ -183,7 +183,7 @@ def render_project_context(project_root: str, orchestrator: Any) -> None:
             text=f'{workflow_label}: {state_label} | {progress}%',
         )
         next_label = t('next_action', st.session_state)
-        next_value = data.get('next_recommended_action', record.next_required_action)
+        next_value = next_action_for_state(record.state, st.session_state)
         st.markdown(f'**{next_label}:** {next_value}')
         modified_label = t('last_modified', st.session_state)
         workspace_label = t('workspace_root', st.session_state)
