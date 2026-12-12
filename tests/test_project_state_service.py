@@ -100,7 +100,8 @@ def test_direct_block_transition_does_not_bypass_required_blocker(tmp_path):
 
 
 @pytest.mark.parametrize('operation', ['transition', 'block', 'record_event'])
-def test_interrupted_timeline_publication_recovers_exact_state_and_event(
+@pytest.mark.parametrize('operation', ['transition', 'block', 'record_event'])
+def test_interrupted_timeline_publication_rolls_back_to_last_audited_state(
         tmp_path: Path, monkeypatch, operation: str) -> None:
     service = ProjectStateService(tmp_path)
     service.initialize('synthetic-project')
@@ -125,20 +126,12 @@ def test_interrupted_timeline_publication_recovers_exact_state_and_event(
     recovered = recovered_service.load()
     timeline = recovered_service.timeline()
     assert not service.transaction_path.exists()
-    assert recovered.sequence == 1
-    assert [event.sequence for event in timeline] == [0, 1]
-    if operation == 'transition':
-        assert recovered.state is ProjectState.INTAKE_PENDING
-        assert timeline[-1].event_type == 'STATE_TRANSITION'
-    elif operation == 'block':
-        assert recovered.state is ProjectState.BLOCKED
-        assert timeline[-1].event_type == 'PROJECT_BLOCKED'
-    else:
-        assert recovered.state is ProjectState.NEW
-        assert timeline[-1].event_type == 'SYNTHETIC_EVENT'
+    assert recovered.state is ProjectState.NEW
+    assert recovered.sequence == 0
+    assert [event.sequence for event in timeline] == [0]
+    assert timeline[0].event_type == 'PROJECT_STATE_INITIALIZED'
 
-
-def test_interrupted_state_publication_recovers_before_next_load(
+def test_interrupted_state_publication_keeps_last_audited_state(
         tmp_path: Path, monkeypatch) -> None:
     service = ProjectStateService(tmp_path)
     service.initialize('synthetic-project')
@@ -152,12 +145,13 @@ def test_interrupted_state_publication_recovers_before_next_load(
     assert service.transaction_path.is_file()
 
     recovered_service = ProjectStateService(tmp_path)
-    assert recovered_service.load().state is ProjectState.INTAKE_PENDING
-    assert [event.sequence for event in recovered_service.timeline()] == [0, 1]
+    recovered = recovered_service.load()
+    assert recovered.state is ProjectState.NEW
+    assert recovered.sequence == 0
+    assert [event.sequence for event in recovered_service.timeline()] == [0]
     assert not service.transaction_path.exists()
 
-
-def test_interrupted_initialization_recovers_before_retry(
+def test_interrupted_initialization_can_be_retried_after_reconciliation(
         tmp_path: Path, monkeypatch) -> None:
     service = ProjectStateService(tmp_path)
 
@@ -170,12 +164,10 @@ def test_interrupted_initialization_recovers_before_retry(
     assert service.transaction_path.is_file()
 
     recovered_service = ProjectStateService(tmp_path)
-    with pytest.raises(FileExistsError):
-        recovered_service.initialize('synthetic-project')
-    assert recovered_service.load().state is ProjectState.NEW
+    record = recovered_service.initialize('synthetic-project')
+    assert record.state is ProjectState.NEW
     assert [event.sequence for event in recovered_service.timeline()] == [0]
     assert not service.transaction_path.exists()
-
 
 def test_recovery_does_not_overwrite_state_changed_outside_pending_transaction(
         tmp_path: Path, monkeypatch) -> None:

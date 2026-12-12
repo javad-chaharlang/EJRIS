@@ -281,11 +281,28 @@ class ProjectStateService:
         ):
             raise ValueError('project timeline does not match prior state; manual review required')
 
-        # Roll forward only when both persisted sides match this exact journal.
-        if current != updated:
-            self._atomic_write(updated)
-        if not event_present:
-            self._append(event)
+        if event_present:
+            if current != updated:
+                raise ValueError(
+                    'project state does not match its published audit event; manual review required'
+                )
+            self._clear_transaction()
+            return
+
+        # Do not synthesize domain events after an interrupted operation. Restore
+        # the last audited state so the owning service can revalidate its side effects.
+        if current == updated:
+            if event.event_type == 'STATE_TRANSITION' and event.to_state is ProjectState.RELEASED:
+                # Release status has a separate exact-approval recovery path.
+                # Preserve the persisted state but leave the audit gap for that path.
+                self._clear_transaction()
+                return
+            if previous is None:
+                self._validate_project_path(self.state_path)
+                self.state_path.unlink(missing_ok=True)
+                self._fsync_directory(self.state_path.parent)
+            else:
+                self._atomic_write(previous)
         self._clear_transaction()
 
     def initialize(self, project_id: str, *, actor: str = 'system') -> ProjectStateRecord:
