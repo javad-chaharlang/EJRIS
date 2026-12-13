@@ -177,78 +177,123 @@ class AgentAssistedWorkflow:
         if not actor:
             raise ValueError('a named author is required for import reconciliation')
         with self.registry.lock('project-agent-import'):
-            task = self.registry.load_task(task_id)
-            if task.task_type not in APPEND_IMPORT_TYPES:
-                raise ValueError('this import type requires manual reconciliation')
-            if task.status is not AgentTaskStatus.APPROVED or not task.active_run_id:
-                raise ValueError('reconciliation requires an approved task with uncommitted import status')
-            run = self.registry.load_run(task.active_run_id)
-            snapshot = validated_output_snapshot(self.registry, task, run, require_approval=True)
-            marker_path = self.root / 'audit' / 'agent_import.pending.json'
-            marker_hash = scoped_artifact_sha256(self.root, marker_path)
-            marker = read_json(marker_path)
-            if not isinstance(marker, dict):
-                raise ValueError('pending import marker is inconsistent')
-            prior = marker.get('prior_audit_sequence')
-            expected = {
-                'schema_version': 2, 'project_id': task.project_id, 'actor': actor,
-                'task_id': task.task_id, 'run_id': run.run_id,
-                'task_type': task.task_type.value, 'output_fingerprint': snapshot.fingerprint,
-                'prior_audit_sequence': prior,
+            registered = self.registry.load_task(task_id)
+            with self.registry.lock(f'import-finalize-{registered.task_id}'):
+                return self._recover_append_locked(registered.task_id, actor=actor)
+
+    def _recover_append_locked(self, task_id: str, *, actor: str) -> AgentImportResult:
+        task = self.registry.load_task(task_id)
+        if task.task_type not in APPEND_IMPORT_TYPES:
+            raise ValueError('this import type requires manual reconciliation')
+        if task.status not in {AgentTaskStatus.APPROVED, AgentTaskStatus.IMPORTED} or not task.active_run_id:
+            raise ValueError('reconciliation requires approved or imported task status')
+        run = self.registry.load_run(task.active_run_id)
+        run_imported = run.status is AgentRunStatus.IMPORTED
+        task_imported = task.status is AgentTaskStatus.IMPORTED
+        if task_imported and not run_imported:
+            raise ValueError('import status order is inconsistent; manual reconciliation')
+        snapshot = validated_output_snapshot(
+            self.registry, task, run, require_approval=True, recovering_append=run_imported,
+        )
+        marker_path = self.root / 'audit' / 'agent_import.pending.json'
+        marker_hash = scoped_artifact_sha256(self.root, marker_path)
+        marker = read_json(marker_path)
+        if not isinstance(marker, dict):
+            raise ValueError('pending import marker is inconsistent')
+        prior = marker.get('prior_audit_sequence')
+        expected = {
+            'schema_version': 2, 'project_id': task.project_id, 'actor': actor,
+            'task_id': task.task_id, 'run_id': run.run_id,
+            'task_type': task.task_type.value, 'output_fingerprint': snapshot.fingerprint,
+            'prior_audit_sequence': prior,
+        }
+        if marker != expected or type(prior) is not int or prior < 0:
+            raise ValueError('pending import marker or actor is inconsistent')
+        if task.task_type is AgentTaskType.SEMANTIC_QA_REVIEW:
+            path = self.root / 'audit' / 'semantic_qa_findings.json'
+            key, event_type = 'findings', 'AGENT_SEMANTIC_QA_IMPORTED'
+        else:
+            path = self.root / 'working' / 'agent_research_notes.json'
+            key = 'reference_needs' if task.task_type is AgentTaskType.REFERENCE_NEED_ANALYSIS else 'notes'
+            event_type = 'AGENT_RESEARCH_OUTPUT_IMPORTED'
+        digest = scoped_artifact_sha256(self.root, path)
+        count = len(snapshot.data[key])
+        payload = read_json(path)
+        records = payload.get(key) if isinstance(payload, dict) else None
+        if (not isinstance(records, list) or len(records) < count
+                or (count and records[-count:] != snapshot.data[key])):
+            raise ValueError('destination records differ from the approved append')
+        state = self.state.load()
+        events = self.state.timeline()
+        if (
+            state.project_id != task.project_id
+            or state.sequence not in ({prior + 1, prior + 2} if task_imported else {prior + 1})
+            or len(events) != state.sequence + 1
+            or any(event.sequence != i or event.project_id != state.project_id
+                   for i, event in enumerate(events))
+            or events[-1].to_state is not state.state
+            or events[-1].timestamp != state.updated_at
+            or self.state.transaction_path.exists()
+        ):
+            raise ValueError('exact handler audit sequence required; manual reconciliation')
+        receipt = events[prior + 1]
+        if receipt.details.get('destination_sha256') != digest:
+            raise ValueError('destination artifact digest changed; manual reconciliation')
+        if (
+            receipt.event_type != event_type or receipt.actor != actor
+            or receipt.action != 'import_approved_agent_output'
+            or receipt.details != {
+                'task_id': task.task_id, 'task_type': task.task_type.value,
+                'record_count': count, 'run_id': run.run_id,
+                'review_fingerprint': snapshot.fingerprint, 'destination_sha256': digest,
             }
-            if marker != expected or type(prior) is not int or prior < 0:
-                raise ValueError('pending import marker or actor is inconsistent')
-            if task.task_type is AgentTaskType.SEMANTIC_QA_REVIEW:
-                path = self.root / 'audit' / 'semantic_qa_findings.json'
-                key, event_type = 'findings', 'AGENT_SEMANTIC_QA_IMPORTED'
-            else:
-                path = self.root / 'working' / 'agent_research_notes.json'
-                key = 'reference_needs' if task.task_type is AgentTaskType.REFERENCE_NEED_ANALYSIS else 'notes'
-                event_type = 'AGENT_RESEARCH_OUTPUT_IMPORTED'
-            digest = scoped_artifact_sha256(self.root, path)
-            count = len(snapshot.data[key])
-            payload = read_json(path)
-            records = payload.get(key) if isinstance(payload, dict) else None
-            if (not isinstance(records, list) or len(records) < count
-                    or (count and records[-count:] != snapshot.data[key])):
-                raise ValueError('destination records differ from the approved append')
-            state = self.state.load()
-            events = self.state.timeline()
+        ):
+            raise ValueError('exact append audit receipt required; manual reconciliation')
+        completion_details = {
+            'task_id': task.task_id, 'task_type': task.task_type.value,
+            'task_status': AgentTaskStatus.IMPORTED.value, 'run_id': run.run_id,
+        }
+        if state.sequence == prior + 2:
+            completed = events[-1]
             if (
-                state.project_id != task.project_id or state.sequence != prior + 1
-                or len(events) != state.sequence + 1
-                or any(event.sequence != i or event.project_id != state.project_id
-                       for i, event in enumerate(events))
-                or events[-1].to_state is not state.state
-                or events[-1].timestamp != state.updated_at
-                or self.state.transaction_path.exists()
+                completed.event_type != 'AGENT_OUTPUT_IMPORTED'
+                or completed.action != 'import_agent_output'
+                or completed.actor != actor
+                or completed.from_state is not completed.to_state
+                or completed.details not in (
+                    completion_details,
+                    {**completion_details, 'recovered_append_status': True},
+                )
             ):
-                raise ValueError('exact handler audit sequence required; manual reconciliation')
-            receipt = events[-1]
-            if receipt.details.get('destination_sha256') != digest:
-                raise ValueError('destination artifact digest changed; manual reconciliation')
-            if (
-                receipt.event_type != event_type or receipt.actor != actor
-                or receipt.action != 'import_approved_agent_output'
-                or receipt.details != {
-                    'task_id': task.task_id, 'task_type': task.task_type.value,
-                    'record_count': count, 'run_id': run.run_id,
-                    'review_fingerprint': snapshot.fingerprint, 'destination_sha256': digest,
-                }
-            ):
-                raise ValueError('exact append audit receipt required; manual reconciliation')
-            if (scoped_artifact_sha256(self.root, marker_path) != marker_hash
-                    or scoped_artifact_sha256(self.root, path) != digest):
-                raise ValueError('import evidence changed during reconciliation')
-            self.tasks.mark_imported(task_id, actor=actor)
-            if scoped_artifact_sha256(self.root, path) != digest:
-                raise ValueError('destination changed during reconciliation; pending marker retained')
-            self._finish_import_fence(marker_path, task, run, actor)
-            return AgentImportResult(
-                task_id=task_id, task_type=task.task_type.value,
-                imported=True, staged=False, record_count=count,
-                message='Existing audited append reconciled without replaying records.',
-            )
+                raise ValueError('exact completion audit receipt required; manual reconciliation')
+        if (scoped_artifact_sha256(self.root, marker_path) != marker_hash
+                or scoped_artifact_sha256(self.root, path) != digest
+                or self.registry.load_task(task.task_id) != task
+                or self.registry.load_run(run.run_id) != run):
+            raise ValueError('import evidence changed during reconciliation')
+        if not run_imported:
+            # The per-task finalization lock is already held.
+            self.tasks._finalize_import(task_id, actor=actor)
+        else:
+            if not task_imported:
+                updated = task.model_copy(update={
+                    'status': AgentTaskStatus.IMPORTED, 'updated_at': datetime.now(UTC),
+                })
+                self.registry.save_task_if_unchanged(task, updated)
+            if state.sequence == prior + 1:
+                self.state.record_event(
+                    event_type='AGENT_OUTPUT_IMPORTED', action='import_agent_output',
+                    actor=actor, details={**completion_details, 'recovered_append_status': True},
+                )
+        if (scoped_artifact_sha256(self.root, path) != digest
+                or scoped_artifact_sha256(self.root, marker_path) != marker_hash):
+            raise ValueError('destination or marker changed during reconciliation; pending marker retained')
+        self._finish_import_fence(marker_path, task, run, actor)
+        return AgentImportResult(
+            task_id=task_id, task_type=task.task_type.value,
+            imported=True, staged=False, record_count=count,
+            message='Existing audited append reconciled without replaying records.',
+        )
 
     def _comments(self, task, output, actor):
         path = self.root / 'working' / 'reviewer_comments.json'

@@ -1324,3 +1324,66 @@ def test_recover_audited_append_without_replaying_records(project, monkeypatch, 
         assert service.registry.load_task(task.task_id).status is AgentTaskStatus.APPROVED
     assert destination.read_bytes() == before
     assert len(json.loads(before)['notes']) == 1
+
+
+@pytest.mark.parametrize('interruption', ['split_status', 'missing_completion', 'marker_cleanup'])
+@pytest.mark.parametrize('tamper', [False, True])
+def test_recover_append_finalization_checkpoints(project, monkeypatch, interruption, tamper):
+    from scholarly_revision.services.project_state_service import ProjectStateService
+    from scholarly_revision.workflows.agent_assisted_workflow import (
+        AgentAssistedWorkflow, agent_import_pending,
+    )
+    service, task, run = _approved_research_note(project)
+    actor = 'Synthetic Author'
+    orchestrator = OrchestratorService(project.parent)
+    initial = AgentAssistedWorkflow(project, orchestrator)
+    destination = project / 'working' / 'agent_research_notes.json'
+    marker = project / 'audit' / 'agent_import.pending.json'
+
+    def stop(*args, **kwargs):
+        raise OSError('synthetic finalization interruption')
+
+    if interruption == 'split_status':
+        monkeypatch.setattr(initial.tasks.registry, 'save_task', stop)
+    elif interruption == 'missing_completion':
+        monkeypatch.setattr(initial.tasks.state, 'record_event', stop)
+    else:
+        monkeypatch.setattr(initial, '_finish_import_fence', stop)
+
+    with pytest.raises(OSError, match='synthetic finalization interruption'):
+        initial.import_approved_output(task.task_id, actor=actor)
+    assert agent_import_pending(project)
+    assert service.registry.load_run(run.run_id).status is AgentRunStatus.IMPORTED
+    before_task = service.registry.load_task(task.task_id)
+    assert before_task.status is (
+        AgentTaskStatus.APPROVED if interruption == 'split_status' else AgentTaskStatus.IMPORTED
+    )
+    if tamper:
+        destination.write_bytes(destination.read_bytes() + b' ')
+    fresh = AgentAssistedWorkflow(project, orchestrator)
+    run_path = service.registry.run_dir(run.run_id) / 'run_manifest.json'
+    tracked = (marker, fresh.state.timeline_path, service.registry.task_path(task.task_id))
+    before = {p: p.read_bytes() for p in tracked}
+    run_before = run_path.read_bytes()
+    destination_before = destination.read_bytes()
+    if tamper:
+        with pytest.raises(ValueError, match='destination artifact digest changed'):
+            fresh.recover_append_import(task.task_id, actor=actor)
+        assert all(p.read_bytes() == value for p, value in before.items())
+        assert agent_import_pending(project)
+    else:
+        result = fresh.recover_append_import(task.task_id, actor=actor)
+        assert result.imported and result.record_count == 1
+        assert service.registry.load_task(task.task_id).status is AgentTaskStatus.IMPORTED
+        assert not agent_import_pending(project)
+        if interruption == 'marker_cleanup':
+            assert fresh.state.timeline_path.read_bytes() == before[fresh.state.timeline_path]
+            assert service.registry.task_path(task.task_id).read_bytes() == before[service.registry.task_path(task.task_id)]
+        events = ProjectStateService(project).timeline()
+        assert sum(e.event_type == 'AGENT_RESEARCH_OUTPUT_IMPORTED' for e in events) == 1
+        assert sum(e.event_type == 'AGENT_OUTPUT_IMPORTED' for e in events) == 1
+        with pytest.raises(ValueError):
+            fresh.recover_append_import(task.task_id, actor=actor)
+    assert run_path.read_bytes() == run_before
+    assert destination.read_bytes() == destination_before
+    assert len(json.loads(destination_before)['notes']) == 1

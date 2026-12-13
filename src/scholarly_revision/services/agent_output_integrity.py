@@ -86,7 +86,8 @@ def validate_current_run_context(registry: AgentRunRegistry, task: AgentTask, ru
 def validated_output_snapshot(registry: AgentRunRegistry, task: AgentTask, run: AgentRun,
                               *, require_approval: bool = False,
                               require_current_context: bool = True,
-                              recovering_partial_gap: bool = False) -> ValidatedOutputSnapshot:
+                              recovering_partial_gap: bool = False,
+                              recovering_append: bool = False) -> ValidatedOutputSnapshot:
     if (task.active_run_id != run.run_id or run.task_id != task.task_id
             or run.project_id != task.project_id or run.validation_passed is not True):
         raise ValueError('agent run identity or validation is inconsistent')
@@ -106,8 +107,21 @@ def validated_output_snapshot(registry: AgentRunRegistry, task: AgentTask, run: 
         and run.status is AgentRunStatus.IMPORTED
     ):
         raise PermissionError('partial gap recovery requires exact imported run status')
+    if recovering_append and not (
+        require_approval and require_current_context and not recovering_partial_gap
+        and task.task_type in {
+            AgentTaskType.GENERAL_RESEARCH_NOTE, AgentTaskType.REFERENCE_NEED_ANALYSIS,
+            AgentTaskType.SEMANTIC_QA_REVIEW,
+        }
+        and task.status in {AgentTaskStatus.APPROVED, AgentTaskStatus.IMPORTED}
+        and run.status is AgentRunStatus.IMPORTED
+    ):
+        raise PermissionError('append recovery requires exact imported run status')
     if require_approval:
-        expected_status = AgentRunStatus.IMPORTED if recovering_partial_gap else AgentRunStatus.APPROVED
+        expected_status = (
+            AgentRunStatus.IMPORTED if recovering_partial_gap or recovering_append
+            else AgentRunStatus.APPROVED
+        )
         if (run.status is not expected_status
                 or run.author_decision is not AgentAuthorDecision.APPROVE_IMPORT
                 or not run.author_decision_by or not run.author_decision_at

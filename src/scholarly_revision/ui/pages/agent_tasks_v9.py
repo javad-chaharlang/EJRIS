@@ -476,7 +476,9 @@ def render(orchestrator, project_root, actor) -> None:
             if import_pending and task.task_type in APPEND_IMPORT_TYPES:
                 if st.button(
                     'بررسی و تکمیل ورود ناقص بدون تکرار' if fa else 'Verify and finish interrupted append',
-                    disabled=task.status is not AgentTaskStatus.APPROVED or not actor.strip(),
+                    disabled=(task.status not in {AgentTaskStatus.APPROVED, AgentTaskStatus.IMPORTED}
+                              or run.status not in {AgentRunStatus.APPROVED, AgentRunStatus.IMPORTED}
+                              or not actor.strip()),
                     key=f'reconcile_append_{task_id}',
                 ):
                     try:
@@ -492,7 +494,9 @@ def render(orchestrator, project_root, actor) -> None:
             if task.status in {AgentTaskStatus.AUTHOR_REVIEW, AgentTaskStatus.APPROVED} and not split_gap_status:
                 try:
                     output_snapshot = validated_output_snapshot(local_registry, task, run,
-                        require_approval=task.status is AgentTaskStatus.APPROVED)
+                        require_approval=task.status is AgentTaskStatus.APPROVED,
+                        recovering_append=(import_pending and task.task_type in APPEND_IMPORT_TYPES
+                                           and run.status is AgentRunStatus.IMPORTED))
                 except (OSError, ValueError, RuntimeError) as exc:
                     st.warning(redact_exception(exc))
                 if output_snapshot is not None:
