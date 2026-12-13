@@ -365,3 +365,32 @@ def test_concurrent_transitions_reject_stale_state_snapshot(tmp_path: Path) -> N
     assert outcomes.count('project state changed during concurrent update; reload and retry') == 1
     assert first.load().sequence == 1
     assert [event.sequence for event in first.timeline()] == [0, 1]
+
+
+@pytest.mark.parametrize('published', [False, True])
+def test_pending_transition_keeps_evidence_when_prior_audit_time_differs(
+        tmp_path: Path, monkeypatch, published: bool) -> None:
+    service = ProjectStateService(tmp_path)
+    service.initialize('synthetic-project')
+
+    def interrupt(*args, **kwargs):
+        raise OSError('synthetic interruption')
+
+    # Leave the journal behind both immediately before and immediately after
+    # the new event becomes durable.
+    monkeypatch.setattr(service, '_clear_transaction' if published else '_append', interrupt)
+    with pytest.raises(OSError, match='synthetic interruption'):
+        service.transition(ProjectState.INTAKE_PENDING, action='begin', actor='tester')
+    assert service.transaction_path.is_file()
+    events = [json.loads(line) for line in service.timeline_path.read_text(encoding='utf-8').splitlines()]
+    assert len(events) == (2 if published else 1)
+    events[0]['timestamp'] = '2000-01-01T00:00:00Z'  # independent synthetic audit inconsistency
+    service.timeline_path.write_text(
+        ''.join(json.dumps(event) + '\n' for event in events), encoding='utf-8',
+    )
+    paths = service.state_path, service.timeline_path, service.transaction_path
+    before = tuple(path.read_bytes() for path in paths)
+
+    with pytest.raises(ValueError, match='timeline does not match prior state'):
+        ProjectStateService(tmp_path).load()
+    assert tuple(path.read_bytes() for path in paths) == before

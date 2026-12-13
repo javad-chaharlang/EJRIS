@@ -430,6 +430,7 @@ class ProjectStateService:
         elif (
             not prefix or prefix[-1].sequence != previous.sequence
             or prefix[-1].to_state is not previous.state
+            or prefix[-1].timestamp != previous.updated_at
         ):
             raise ValueError('project timeline does not match prior state; manual review required')
 
