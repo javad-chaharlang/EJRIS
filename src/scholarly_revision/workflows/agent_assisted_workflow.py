@@ -1,6 +1,9 @@
 '''Import only validated, explicitly approved Agent output through governed workflows.'''
 from __future__ import annotations
+import json
+import os
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from scholarly_revision.models.agent_run import AgentAuthorDecision, AgentRunStatus
@@ -8,10 +11,26 @@ from scholarly_revision.models.agent_task import AgentTaskStatus, AgentTaskType
 from scholarly_revision.models.enums import ApprovalState
 from scholarly_revision.models.reviewer import ReviewerComment, RevisionAction
 from scholarly_revision.services.agent_run_registry import AgentRunRegistry
+from scholarly_revision.services.agent_output_integrity import (
+    scoped_artifact_sha256, validated_output_snapshot,
+)
 from scholarly_revision.services.agent_task_service import AgentTaskService
 from scholarly_revision.services.gap_analysis_service import read_json, write_json
 from scholarly_revision.services.orchestrator_service import OrchestratorService
 from scholarly_revision.services.project_state_service import ProjectStateService
+
+APPEND_IMPORT_TYPES = frozenset({
+    AgentTaskType.GENERAL_RESEARCH_NOTE,
+    AgentTaskType.REFERENCE_NEED_ANALYSIS,
+    AgentTaskType.SEMANTIC_QA_REVIEW,
+})
+
+
+def agent_import_pending(project_root: str | Path) -> bool:
+    """An unresolved non-gap import is a project-wide replay fence."""
+    path = Path(project_root).expanduser().resolve() / 'audit' / 'agent_import.pending.json'
+    return path.parent.is_symlink() or path.is_symlink() or path.exists()
+
 
 @dataclass(frozen=True, slots=True)
 class AgentImportResult:
@@ -31,32 +50,249 @@ class AgentAssistedWorkflow:
         self.state = ProjectStateService(self.root)
 
     def import_approved_output(self, task_id: str, *, actor: str) -> AgentImportResult:
+        actor = actor.strip()
+        if not actor:
+            raise ValueError('a named author is required to import agent output')
+        with self.registry.lock('project-agent-import'):
+            if agent_import_pending(self.root):
+                raise ValueError('pending agent import requires manual reconciliation; no replay permitted')
+            return self._import_approved_output_locked(task_id, actor=actor)
+
+    def _import_approved_output_locked(self, task_id: str, *, actor: str) -> AgentImportResult:
         task = self.registry.load_task(task_id)
         if task.status is not AgentTaskStatus.APPROVED or not task.active_run_id:
             raise PermissionError('Agent output requires explicit APPROVE_IMPORT before import')
         run = self.registry.load_run(task.active_run_id)
+        if run.status is AgentRunStatus.IMPORTED and task.task_type is AgentTaskType.GAP_ANALYSIS:
+            return self._recover_partial_gap_status(task, run, actor)
         if (
             run.status is not AgentRunStatus.APPROVED
             or run.author_decision is not AgentAuthorDecision.APPROVE_IMPORT
             or not run.validation_passed
         ):
             raise PermissionError('run is not valid and author-approved')
-        output = read_json(self.registry.run_dir(run.run_id) / 'validated_output.json')
+        snapshot = validated_output_snapshot(self.registry, task, run, require_approval=True)
+        output = snapshot.data
         handlers = {
             AgentTaskType.COMMENT_INTERPRETATION: self._comments,
-            AgentTaskType.GAP_ANALYSIS: self._gap,
             AgentTaskType.REVISION_PLAN_DRAFT: self._plan,
             AgentTaskType.REVISION_TEXT_DRAFT: self._drafts,
+            AgentTaskType.PREAPPLICATION_RESPONSE_DRAFT: self._preapplication_responses,
             AgentTaskType.REFERENCE_NEED_ANALYSIS: self._notes,
             AgentTaskType.SEMANTIC_QA_REVIEW: self._semantic_qa,
             AgentTaskType.RESPONSE_LETTER_DRAFT: self._responses,
             AgentTaskType.GENERAL_RESEARCH_NOTE: self._notes,
         }
-        staged, count, message = handlers[task.task_type](task, output, actor)
-        self.tasks.mark_imported(task_id, actor=actor)
+        if task.task_type is AgentTaskType.GAP_ANALYSIS:
+            staged, count, message = self._gap_retry_or_stage(task, run, snapshot, actor)
+            self.tasks.mark_imported(task_id, actor=actor)
+        else:
+            pending = self._begin_import_fence(task, run, snapshot, actor)
+            # Do not clear the fence in finally: a handler or status write may
+            # have succeeded immediately before an exception or process exit.
+            staged, count, message = handlers[task.task_type](task, output, actor)
+            self.tasks.mark_imported(task_id, actor=actor)
+            self._finish_import_fence(pending, task, run, actor)
         return AgentImportResult(
             task_id=task_id, task_type=task.task_type.value, imported=True,
             staged=staged, record_count=count, message=message,
+        )
+
+    def _begin_import_fence(self, task, run, snapshot, actor: str) -> Path:
+        state = self.state.load()
+        events = self.state.timeline()
+        if (
+            state.project_id != task.project_id
+            or len(events) != state.sequence + 1
+            or any(event.sequence != i or event.project_id != state.project_id
+                   for i, event in enumerate(events))
+            or events[-1].to_state is not state.state
+            or events[-1].timestamp != state.updated_at
+            or self.state.transaction_path.exists()
+        ):
+            raise ValueError('project audit timeline is not continuous; manual review required')
+        path = self.root / 'audit' / 'agent_import.pending.json'
+        self.state._validate_project_path(path)
+        # Exclusive creation is an additional fail-closed fence even if a
+        # legacy registry lock expires. A partial/empty marker also blocks replay.
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_NOFOLLOW', 0)
+        try:
+            descriptor = os.open(path, flags, 0o600)
+        except FileExistsError as exc:
+            raise ValueError('pending agent import requires manual reconciliation; no replay permitted') from exc
+        with os.fdopen(descriptor, 'w', encoding='utf-8', newline='\n') as stream:
+            json.dump({
+                'schema_version': 2, 'project_id': task.project_id, 'actor': actor,
+                'task_id': task.task_id, 'run_id': run.run_id,
+                'task_type': task.task_type.value, 'output_fingerprint': snapshot.fingerprint,
+                'prior_audit_sequence': state.sequence,
+            }, stream, sort_keys=True)
+            stream.write('\n')
+            stream.flush()
+            os.fsync(stream.fileno())
+        self.state._fsync_directory(path.parent)
+        return path
+
+    def _finish_import_fence(self, path: Path, task, run, actor: str) -> None:
+        latest_task = self.registry.load_task(task.task_id)
+        latest_run = self.registry.load_run(run.run_id)
+        state = self.state.load()
+        events = self.state.timeline()
+        completion = [
+            event for event in events
+            if event.event_type == 'AGENT_OUTPUT_IMPORTED'
+            and event.details.get('task_id') == task.task_id
+            and event.details.get('run_id') == run.run_id
+        ]
+        if (
+            latest_task.status is not AgentTaskStatus.IMPORTED
+            or latest_task.active_run_id != run.run_id
+            or latest_run.status is not AgentRunStatus.IMPORTED
+            or state.project_id != task.project_id
+            or len(events) != state.sequence + 1
+            or any(event.sequence != i or event.project_id != state.project_id
+                   for i, event in enumerate(events))
+            or len(completion) != 1
+            or completion[0].actor != actor
+            or self.state.transaction_path.exists()
+        ):
+            raise ValueError('agent import completion not verified; pending marker retained')
+        self.state._validate_project_path(path)
+        path.unlink()
+        self.state._fsync_directory(path.parent)
+
+    def _append_receipt(self, task, path: Path) -> dict:
+        run = self.registry.load_run(task.active_run_id)
+        snapshot = validated_output_snapshot(
+            self.registry, task, run, require_approval=True,
+        )
+        return {
+            'run_id': run.run_id, 'review_fingerprint': snapshot.fingerprint,
+            'destination_sha256': scoped_artifact_sha256(self.root, path),
+        }
+
+    def recover_append_import(self, task_id: str, *, actor: str) -> AgentImportResult:
+        """Finish a verified append whose handler and audit succeeded; never replay it."""
+        actor = actor.strip()
+        if not actor:
+            raise ValueError('a named author is required for import reconciliation')
+        with self.registry.lock('project-agent-import'):
+            registered = self.registry.load_task(task_id)
+            with self.registry.lock(f'import-finalize-{registered.task_id}'):
+                return self._recover_append_locked(registered.task_id, actor=actor)
+
+    def _recover_append_locked(self, task_id: str, *, actor: str) -> AgentImportResult:
+        task = self.registry.load_task(task_id)
+        if task.task_type not in APPEND_IMPORT_TYPES:
+            raise ValueError('this import type requires manual reconciliation')
+        if task.status not in {AgentTaskStatus.APPROVED, AgentTaskStatus.IMPORTED} or not task.active_run_id:
+            raise ValueError('reconciliation requires approved or imported task status')
+        run = self.registry.load_run(task.active_run_id)
+        run_imported = run.status is AgentRunStatus.IMPORTED
+        task_imported = task.status is AgentTaskStatus.IMPORTED
+        if task_imported and not run_imported:
+            raise ValueError('import status order is inconsistent; manual reconciliation')
+        snapshot = validated_output_snapshot(
+            self.registry, task, run, require_approval=True, recovering_append=run_imported,
+        )
+        marker_path = self.root / 'audit' / 'agent_import.pending.json'
+        marker_hash = scoped_artifact_sha256(self.root, marker_path)
+        marker = read_json(marker_path)
+        if not isinstance(marker, dict):
+            raise ValueError('pending import marker is inconsistent')
+        prior = marker.get('prior_audit_sequence')
+        expected = {
+            'schema_version': 2, 'project_id': task.project_id, 'actor': actor,
+            'task_id': task.task_id, 'run_id': run.run_id,
+            'task_type': task.task_type.value, 'output_fingerprint': snapshot.fingerprint,
+            'prior_audit_sequence': prior,
+        }
+        if marker != expected or type(prior) is not int or prior < 0:
+            raise ValueError('pending import marker or actor is inconsistent')
+        if task.task_type is AgentTaskType.SEMANTIC_QA_REVIEW:
+            path = self.root / 'audit' / 'semantic_qa_findings.json'
+            key, event_type = 'findings', 'AGENT_SEMANTIC_QA_IMPORTED'
+        else:
+            path = self.root / 'working' / 'agent_research_notes.json'
+            key = 'reference_needs' if task.task_type is AgentTaskType.REFERENCE_NEED_ANALYSIS else 'notes'
+            event_type = 'AGENT_RESEARCH_OUTPUT_IMPORTED'
+        digest = scoped_artifact_sha256(self.root, path)
+        count = len(snapshot.data[key])
+        payload = read_json(path)
+        records = payload.get(key) if isinstance(payload, dict) else None
+        if (not isinstance(records, list) or len(records) < count
+                or (count and records[-count:] != snapshot.data[key])):
+            raise ValueError('destination records differ from the approved append')
+        state = self.state.load()
+        events = self.state.timeline()
+        if (
+            state.project_id != task.project_id
+            or state.sequence not in ({prior + 1, prior + 2} if task_imported else {prior + 1})
+            or len(events) != state.sequence + 1
+            or any(event.sequence != i or event.project_id != state.project_id
+                   for i, event in enumerate(events))
+            or events[-1].to_state is not state.state
+            or events[-1].timestamp != state.updated_at
+            or self.state.transaction_path.exists()
+        ):
+            raise ValueError('exact handler audit sequence required; manual reconciliation')
+        receipt = events[prior + 1]
+        if receipt.details.get('destination_sha256') != digest:
+            raise ValueError('destination artifact digest changed; manual reconciliation')
+        if (
+            receipt.event_type != event_type or receipt.actor != actor
+            or receipt.action != 'import_approved_agent_output'
+            or receipt.details != {
+                'task_id': task.task_id, 'task_type': task.task_type.value,
+                'record_count': count, 'run_id': run.run_id,
+                'review_fingerprint': snapshot.fingerprint, 'destination_sha256': digest,
+            }
+        ):
+            raise ValueError('exact append audit receipt required; manual reconciliation')
+        completion_details = {
+            'task_id': task.task_id, 'task_type': task.task_type.value,
+            'task_status': AgentTaskStatus.IMPORTED.value, 'run_id': run.run_id,
+        }
+        if state.sequence == prior + 2:
+            completed = events[-1]
+            if (
+                completed.event_type != 'AGENT_OUTPUT_IMPORTED'
+                or completed.action != 'import_agent_output'
+                or completed.actor != actor
+                or completed.from_state is not completed.to_state
+                or completed.details not in (
+                    completion_details,
+                    {**completion_details, 'recovered_append_status': True},
+                )
+            ):
+                raise ValueError('exact completion audit receipt required; manual reconciliation')
+        if (scoped_artifact_sha256(self.root, marker_path) != marker_hash
+                or scoped_artifact_sha256(self.root, path) != digest
+                or self.registry.load_task(task.task_id) != task
+                or self.registry.load_run(run.run_id) != run):
+            raise ValueError('import evidence changed during reconciliation')
+        if not run_imported:
+            # The per-task finalization lock is already held.
+            self.tasks._finalize_import(task_id, actor=actor)
+        else:
+            if not task_imported:
+                updated = task.model_copy(update={
+                    'status': AgentTaskStatus.IMPORTED, 'updated_at': datetime.now(UTC),
+                })
+                self.registry.save_task_if_unchanged(task, updated)
+            if state.sequence == prior + 1:
+                self.state.record_event(
+                    event_type='AGENT_OUTPUT_IMPORTED', action='import_agent_output',
+                    actor=actor, details={**completion_details, 'recovered_append_status': True},
+                )
+        if (scoped_artifact_sha256(self.root, path) != digest
+                or scoped_artifact_sha256(self.root, marker_path) != marker_hash):
+            raise ValueError('destination or marker changed during reconciliation; pending marker retained')
+        self._finish_import_fence(marker_path, task, run, actor)
+        return AgentImportResult(
+            task_id=task_id, task_type=task.task_type.value,
+            imported=True, staged=False, record_count=count,
+            message='Existing audited append reconciled without replaying records.',
         )
 
     def _comments(self, task, output, actor):
@@ -84,8 +320,118 @@ class AgentAssistedWorkflow:
         self._event('AGENT_INTERPRETATIONS_IMPORTED', actor, task, len(incoming))
         return False, len(incoming), 'Approved interpretations imported; manuscript unchanged.'
 
-    def _gap(self, task, output, actor):
+    def repair_partial_gap_import_audit(self, task_id: str, *, actor: str) -> AgentImportResult:
+        """Explicit maintenance path; never replays import handlers or status writes."""
+        actor = actor.strip()
+        if not actor:
+            raise ValueError('a named author is required to repair import audit')
+        registered = self.registry.load_task(task_id)
+        with self.registry.lock(f'import-finalize-{registered.task_id}'):
+            task = self.registry.load_task(registered.task_id)
+            if task.status is not AgentTaskStatus.IMPORTED or not task.active_run_id:
+                raise PermissionError('audit repair requires an already imported task')
+            run = self.registry.load_run(task.active_run_id)
+            snapshot = validated_output_snapshot(
+                self.registry, task, run, require_approval=True, recovering_partial_gap=True,
+            )
+            state = self.state.load()
+            events = self.state.timeline()
+            if (state.project_id != task.project_id or len(events) != state.sequence + 1
+                    or any(event.sequence != i or event.project_id != state.project_id
+                           for i, event in enumerate(events))):
+                raise ValueError('project audit timeline is not continuous; manual review required')
+            if any(event.event_type == 'AGENT_OUTPUT_IMPORTED'
+                   and event.details.get('task_id') == task.task_id
+                   and event.details.get('run_id') == run.run_id for event in events):
+                raise ValueError('import completion audit already recorded')
+            count = self._checked_gap_staging(task, run, snapshot, actor, events)
+            if count is None:
+                raise ValueError('exact partial gap staging receipt is required')
+            self.state.record_event(
+                event_type='AGENT_OUTPUT_IMPORTED', action='import_agent_output', actor=actor,
+                details={'task_id': task.task_id, 'task_type': task.task_type.value,
+                         'task_status': task.status.value, 'run_id': run.run_id,
+                         'recovered_missing_audit': True},
+            )
+            return AgentImportResult(
+                task.task_id, task.task_type.value, True, True, count,
+                'Existing partial gap import verified; missing audit recorded.',
+            )
+
+    def _recover_partial_gap_status(self, task, run, actor):
+        with self.registry.lock(f'import-finalize-{task.task_id}'):
+            return self._finish_partial_gap_status(task, run, actor)
+
+    def _finish_partial_gap_status(self, task, run, actor):
+        snapshot = validated_output_snapshot(
+            self.registry, task, run, require_approval=True, recovering_partial_gap=True,
+        )
+        events = self.state.timeline()
+        count = self._checked_gap_staging(task, run, snapshot, actor, events)
+        if count is None or any(
+            event.event_type == 'AGENT_OUTPUT_IMPORTED'
+            and event.details.get('task_id') == task.task_id
+            and event.details.get('run_id') == run.run_id
+            for event in events
+        ):
+            raise ValueError('split import status requires exact staging and no completion audit')
+        updated = task.model_copy(update={'status': AgentTaskStatus.IMPORTED,
+                                          'updated_at': datetime.now(UTC)})
+        self.registry.save_task_if_unchanged(task, updated)
+        self.state.record_event(
+            event_type='AGENT_OUTPUT_IMPORTED', action='import_agent_output', actor=actor,
+            details={'task_id': task.task_id, 'task_type': task.task_type.value,
+                     'task_status': updated.status.value, 'run_id': run.run_id,
+                     'recovered_split_status': True},
+        )
+        return AgentImportResult(task.task_id, task.task_type.value, True, True, count,
+                                 'Existing exact partial gap staging verified; task status recovered.')
+
+    def _checked_gap_staging(self, task, run, snapshot, actor, events):
         path = self.root / 'working' / 'agent_gap_analysis_staging.json'
+        staged = [
+            event for event in events
+            if event.event_type == 'AGENT_GAP_OUTPUT_IMPORTED'
+            and event.details.get('task_id') == task.task_id
+            and event.details.get('run_id') == run.run_id
+        ]
+        count = len(snapshot.data['assessments'])
+        if staged:
+            if len(staged) != 1:
+                raise ValueError('ambiguous partial gap staging receipt; manual review required')
+            receipt = staged[0]
+            if receipt.actor != actor:
+                raise PermissionError('only the same actor may retry partial gap staging')
+            if (receipt.project_id != task.project_id
+                    or receipt.details.get('review_fingerprint') != snapshot.fingerprint
+                    or receipt.details.get('record_count') != count
+                    or receipt.details.get('staging_sha256') != scoped_artifact_sha256(self.root, path)):
+                raise ValueError('partial gap staging or its receipt changed; manual review required')
+            return count
+        return None
+
+    def _gap_retry_or_stage(self, task, run, snapshot, actor):
+        state = self.state.load()
+        events = self.state.timeline()
+        if (state.project_id != task.project_id or len(events) != state.sequence + 1
+                or any(event.sequence != i or event.project_id != state.project_id
+                       for i, event in enumerate(events))):
+            raise ValueError('project audit timeline is not continuous; manual review required')
+        count = self._checked_gap_staging(task, run, snapshot, actor, events)
+        if count is not None:
+            return True, count, 'Existing exact partial gap staging verified; import status completed.'
+        path = self.root / 'working' / 'agent_gap_analysis_staging.json'
+        previous = next((event for event in reversed(events)
+                         if event.event_type == 'AGENT_GAP_OUTPUT_IMPORTED'), None)
+        if path.exists() or path.is_symlink() or previous is not None:
+            if (previous is None or not previous.details.get('staging_sha256')
+                    or not path.is_file()
+                    or previous.details['staging_sha256'] != scoped_artifact_sha256(self.root, path)):
+                raise ValueError('gap staging is not backed by a current audit receipt; manual review required')
+        receipt_key = {'run_id': run.run_id, 'review_fingerprint': snapshot.fingerprint}
+        return self._gap(task, snapshot.data, actor, path, receipt_key)
+
+    def _gap(self, task, output, actor, path, receipt_key):
         current = read_json(path) if path.is_file() else {'assessments': []}
         merged = {item['comment_id']: item for item in current['assessments']}
         merged.update({item['comment_id']: item for item in output['assessments']})
@@ -99,7 +445,10 @@ class AgentAssistedWorkflow:
         complete = set(merged) == all_comments
         if complete:
             self.orchestrator.import_gap_analysis(self.root, path, actor=actor)
-        self._event('AGENT_GAP_OUTPUT_IMPORTED', actor, task, len(output['assessments']))
+        extra = None if complete else {
+            **receipt_key, 'staging_sha256': scoped_artifact_sha256(self.root, path),
+        }
+        self._event('AGENT_GAP_OUTPUT_IMPORTED', actor, task, len(output['assessments']), extra=extra)
         return not complete, len(output['assessments']), (
             'All comments covered; governed gap import completed.'
             if complete else 'Approved records staged; remaining comments are still required.'
@@ -190,6 +539,40 @@ class AgentAssistedWorkflow:
             if complete else 'Approved response entries staged; every comment must be represented.'
         )
 
+    def _preapplication_responses(self, task, output, actor):
+        path = self.root / 'working' / 'comment_approval_working.json'
+        if not path.is_file():
+            template = self.root / 'working' / 'comment_approval_template.json'
+            if not template.is_file():
+                raise FileNotFoundError(
+                    'prepare comment approval before importing response drafts'
+                )
+            write_json(path, read_json(template))
+        payload = read_json(path)
+        by_comment = {
+            item['comment_id']: item for item in payload.get('records', [])
+        }
+        for response in output['responses']:
+            record = by_comment.get(response['comment_id'])
+            if record is None:
+                raise ValueError(
+                    f"unknown comment approval record: {response['comment_id']}"
+                )
+            if record.get('decision'):
+                raise ValueError('cannot replace a researcher-decided response')
+            record['proposed_response'] = response['proposed_response']
+            record['agent_uncertainties'] = response.get('uncertainties', [])
+        write_json(path, payload)
+        self._event(
+            'AGENT_PREAPPLICATION_RESPONSE_IMPORTED',
+            actor,
+            task,
+            len(output['responses']),
+        )
+        return False, len(output['responses']), (
+            'Proposed responses staged for the mandatory researcher approval gate.'
+        )
+
     def _semantic_qa(self, task, output, actor):
         path = self.root / 'audit' / 'semantic_qa_findings.json'
         current = read_json(path) if path.is_file() else {
@@ -197,7 +580,8 @@ class AgentAssistedWorkflow:
         }
         current['findings'].extend(output['findings'])
         write_json(path, current)
-        self._event('AGENT_SEMANTIC_QA_IMPORTED', actor, task, len(output['findings']))
+        self._event('AGENT_SEMANTIC_QA_IMPORTED', actor, task, len(output['findings']),
+                    extra=self._append_receipt(task, path))
         return False, len(output['findings']), 'Semantic findings recorded separately from deterministic QA.'
 
     def _notes(self, task, output, actor):
@@ -206,12 +590,13 @@ class AgentAssistedWorkflow:
         current = read_json(path) if path.is_file() else {'reference_needs': [], 'notes': []}
         current[key].extend(output[key])
         write_json(path, current)
-        self._event('AGENT_RESEARCH_OUTPUT_IMPORTED', actor, task, len(output[key]))
+        self._event('AGENT_RESEARCH_OUTPUT_IMPORTED', actor, task, len(output[key]),
+                    extra=self._append_receipt(task, path))
         return False, len(output[key]), 'Approved research notes imported; no manuscript text changed.'
 
-    def _event(self, event_type, actor, task, count):
+    def _event(self, event_type, actor, task, count, *, extra=None):
         self.state.record_event(
             event_type=event_type, action='import_approved_agent_output', actor=actor,
             details={'task_id': task.task_id, 'task_type': task.task_type.value,
-                     'record_count': count},
+                     'record_count': count, **(extra or {})},
         )

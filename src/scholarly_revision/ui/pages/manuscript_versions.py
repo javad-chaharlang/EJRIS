@@ -26,7 +26,7 @@ def render(orchestrator, project_root, actor) -> None:
         except Exception as exc:
             st.error(redact_exception(exc))
     download_path(
-        root / 'working' / 'revision_draft_template.json',
+        root, root / 'working' / 'revision_draft_template.json',
         label='Download revision draft template', key='download_revision_drafts',
     )
     uploaded = st.file_uploader('Completed revision drafts (JSON)', type=['json'])
@@ -64,12 +64,12 @@ def render(orchestrator, project_root, actor) -> None:
     verified = verification.is_file() and read_json(verification).get('passed') is True
     if verified:
         download_path(
-            root / 'outputs' / 'Revised_Manuscript_Highlighted.docx',
+            root, root / 'outputs' / 'Revised_Manuscript_Highlighted.docx',
             label='Download verified highlighted manuscript',
             key='download_highlighted',
         )
         download_path(
-            root / 'outputs' / 'Revised_Manuscript_Clean.docx',
+            root, root / 'outputs' / 'Revised_Manuscript_Clean.docx',
             label='Download verified clean manuscript',
             key='download_clean',
         )

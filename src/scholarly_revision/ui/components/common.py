@@ -29,6 +29,15 @@ def project_status_banner(orchestrator: Any, project_root: str) -> None:
         st.caption('Next: ' + str(status.get('next_recommended_action')))
 
 
+def _sync_project_selection() -> None:
+    st.session_state['project_id'] = st.session_state.get('global_project_selection')
+
+
+def _project_option_label(project_id: str) -> str:
+    '''Top-level formatter is serializable in Streamlit's session state.'''
+    return st.session_state.get('global_project_labels', {}).get(project_id, project_id)
+
+
 def render_project_selector(orchestrator: Any) -> Any:
     projects = orchestrator.registry.list_projects()
     if not projects:
@@ -37,18 +46,22 @@ def render_project_selector(orchestrator: Any) -> Any:
             icon=':material/folder_off:',
         )
         return None
-    by_label = {
-        f'{item.project_name} · {item.manuscript_id} · '
-        f'{status_label(item.state, st.session_state)}': item
-        for item in projects
+    by_id = {item.project_id: item for item in projects}
+    current = st.session_state.get('project_id')
+    st.session_state['global_project_selection'] = current if current in by_id else projects[0].project_id
+    st.session_state['global_project_labels'] = {
+        key: f'{item.project_name} · {item.manuscript_id} · '
+             f'{status_label(item.state, st.session_state)}'
+        for key, item in by_id.items()
     }
-    selected = by_label[
-        st.sidebar.selectbox(t('project', st.session_state), list(by_label))
-    ]
-    set_active_project(
-        st.session_state, project_id=selected.project_id,
-        project_root=selected.project_root,
+    selected_id = st.sidebar.selectbox(
+        t('project', st.session_state), list(by_id),
+        key='global_project_selection', on_change=_sync_project_selection,
+        format_func=_project_option_label,
     )
+    selected = by_id[selected_id]
+    set_active_project(st.session_state, project_id=selected.project_id,
+                       project_root=selected.project_root)
     return selected
 
 
@@ -69,13 +82,13 @@ def action_button(
     return result
 
 
-def download_path(path: str | Path, *, label: str, key: str, disabled: bool = False) -> None:
-    source = Path(path)
-    if source.is_file():
-        st.download_button(
-            label, data=source.read_bytes(), file_name=source.name,
-            mime='application/octet-stream', key=key, disabled=disabled,
-        )
+def download_path(
+    project_root: str | Path, path: str | Path, *,
+    label: str, key: str, disabled: bool = False,
+) -> None:
+    '''Use the same project-confined, fail-closed download path as the current Studio.'''
+    from scholarly_revision.ui.components.studio import download
+    download(project_root, path, label, key, disabled=disabled)
 
 
 def json_rows(path: str | Path, *keys: str) -> list[dict[str, Any]]:

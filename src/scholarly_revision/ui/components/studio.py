@@ -1,9 +1,11 @@
 '''Native Streamlit components used across the Phase 9 workspace.'''
 from __future__ import annotations
+import os
 from pathlib import Path
 from typing import Any, Iterable
 import streamlit as st
 from scholarly_revision.services.gap_analysis_service import read_json
+from scholarly_revision.ui.i18n import language
 
 def page_header(title: str, description: str, *, icon: str = ':material/article:') -> None:
     with st.container(horizontal=True, vertical_alignment='center'):
@@ -37,12 +39,51 @@ def load_json(path: str | Path, default: Any) -> Any:
     except (OSError, ValueError):
         return default
 
-def download(path: str | Path, label: str, key: str, *, disabled: bool = False) -> None:
-    source = Path(path)
-    st.download_button(label, data=source.read_bytes() if source.is_file() else b'',
-                       file_name=source.name, mime='application/octet-stream',
-                       icon=':material/download:', key=key,
-                       disabled=disabled or not source.is_file())
+def download(project_root: str | Path, path: str | Path, label: str, key: str, *, disabled: bool = False) -> None:
+    root_input = Path(project_root).expanduser()
+    source = Path(path).expanduser()
+    data = b''
+    available = False
+    # Disabled controls must not inspect or read an artifact.
+    if not disabled:
+        try:
+            if root_input.is_symlink():
+                raise ValueError('project root must not be a symbolic link')
+            root = root_input.resolve(strict=True)
+            if not root.is_dir():
+                raise ValueError('project root is not a directory')
+            if '..' in source.parts:
+                raise ValueError('artifact path contains parent traversal')
+            if not source.is_absolute():
+                source = root / source
+            source = Path(os.path.abspath(source))
+            try:
+                relative = source.relative_to(root)
+            except ValueError as exc:
+                raise ValueError('artifact is outside the active project') from exc
+            if not relative.parts:
+                raise ValueError('artifact path does not identify a file')
+            current = root
+            for part in relative.parts:
+                if part in {'', '.', '..'}:
+                    raise ValueError('artifact path is not canonical')
+                current = current / part
+                if current.is_symlink():
+                    raise ValueError('artifact path contains a symbolic link')
+            resolved = current.resolve(strict=True)
+            if not resolved.is_relative_to(root) or not resolved.is_file():
+                raise ValueError('artifact is not a regular project file')
+            data = resolved.read_bytes()
+            available = True
+        except FileNotFoundError:
+            pass
+        except (OSError, ValueError, RuntimeError):
+            st.warning('خواندن فایل ممکن نبود. پروژه را تازه‌سازی کنید و دوباره تلاش کنید.'
+                       if language(st.session_state) == 'fa' else
+                       'The artifact could not be read. Refresh the project and try again.')
+    st.download_button(label, data=data, file_name=Path(path).name,
+                       mime='application/octet-stream', icon=':material/download:',
+                       key=key, disabled=not available)
 
 def state_banner(orchestrator: Any, project_root: str | Path) -> dict[str, Any]:
     data = orchestrator.dashboard(project_root)

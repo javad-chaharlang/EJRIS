@@ -33,7 +33,7 @@ def render(orchestrator, project_root, actor) -> None:
         st.metric('Readiness', report.get('final_release_readiness', 'NOT_READY'))
         st.dataframe(report.get('issues', []), use_container_width=True, hide_index=True)
     download_path(
-        root / 'audit' / 'qa_decision_template.json',
+        root, root / 'audit' / 'qa_decision_template.json',
         label='Download QA decision template', key='download_qa_decisions',
     )
     upload = st.file_uploader('Completed QA decisions (JSON)', type=['json'])

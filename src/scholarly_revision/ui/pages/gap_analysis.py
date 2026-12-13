@@ -25,7 +25,7 @@ def render(orchestrator, project_root, actor) -> None:
         except Exception as exc:
             st.error(redact_exception(exc))
     download_path(
-        root / 'working' / 'gap_analysis_template.json',
+        root, root / 'working' / 'gap_analysis_template.json',
         label='Download gap-analysis template', key='download_gap',
     )
     upload = st.file_uploader('Completed gap-analysis JSON', type=['json'])
